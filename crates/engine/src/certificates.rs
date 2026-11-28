@@ -100,6 +100,10 @@ pub fn sign_if_asked(identities: &Identities, account: &Account, sign: Option<bo
 /// account with an OpenPGP key carries it in an `Autocrypt` header. A message that should be
 /// signed or encrypted and cannot be is not sent without.
 pub fn outgoing(keys: &Keys, account: &Account, draft: &Draft, raw: Vec<u8>) -> Result<Vec<u8>, String> {
+    // Signal encrypts end to end itself; the Signal mailbox only reads what to send from it.
+    if crate::signal::is_signal(account) {
+        return Ok(raw);
+    }
     let pgp = keys.openpgp.own_key(&account.id);
     let raw = match &pgp {
         Some(key) => merel_pgp::with_header(&raw, &key.autocrypt_header(account.address.email())),
