@@ -22,12 +22,12 @@ mod pins;
 mod wire;
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use base64::Engine as _;
 use futures::channel::oneshot;
-use futures::{StreamExt, future, pin_mut};
+use futures::{StreamExt, future};
 use presage::Manager;
 use presage::libsignal_service::configuration::SignalServers;
 use presage::libsignal_service::content::Metadata;
@@ -562,12 +562,41 @@ async fn replay<S: Store>(manager: &Manager<S, Registered>, threads: &[Thread], 
     Ok(())
 }
 
+/// How often, and how long apart at most, the program tries to get the connection back
+/// before it gives up and Merel starts it anew.
+const RECONNECT_TRIES: u32 = 8;
+const RECONNECT_MAX: Duration = Duration::from_secs(60);
+
+/// The messages from Signal again after the connection closed, trying a few times with
+/// growing pauses.
+/// What comes from Signal, one connection or the next.
+type Incoming = std::pin::Pin<Box<dyn futures::Stream<Item = Received>>>;
+
+async fn connect_again<S: Store>(manager: &mut Manager<S, Registered>) -> Result<Incoming> {
+    let mut wait = Duration::from_secs(1);
+    let mut last = None;
+    for _ in 0..RECONNECT_TRIES {
+        tokio::time::sleep(wait).await;
+        match manager.receive_messages().await {
+            Ok(stream) => {
+                eprintln!("merel-signal: connected to Signal again");
+                return Ok(Box::pin(stream));
+            }
+            Err(e) => {
+                eprintln!("merel-signal: connecting again failed: {e}");
+                last = Some(e.to_string());
+            }
+        }
+        wait = (wait * 2).min(RECONNECT_MAX);
+    }
+    bail!("the connection with Signal closed: {}", last.unwrap_or_default())
+}
+
 async fn run<S: Store>(mut manager: Manager<S, Registered>, dir: &str, key: &str, mut files: Files) -> Result<()> {
     let started = std::time::Instant::now();
     let sender = manager.clone();
-    let messages = manager.receive_messages().await.map_err(|e| anyhow!("{e}"))?;
+    let mut messages: Incoming = Box::pin(manager.receive_messages().await.map_err(|e| anyhow!("{e}"))?);
     eprintln!("merel-signal: connected to Signal in {} ms", started.elapsed().as_millis());
-    pin_mut!(messages);
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut sending = sender;
     let mut ringing = Ringing::default();
@@ -741,7 +770,12 @@ async fn run<S: Store>(mut manager: Manager<S, Registered>, dir: &str, key: &str
                     emit(&Event::Contacts { people: contacts(&manager).await });
                 }
                 Some(Received::DecryptionError(_)) => eprintln!("merel-signal: a message could not be decrypted"),
-                None => bail!("the connection with Signal closed"),
+                // Signal closes an idle or broken connection now and then: connect again here,
+                // so Merel keeps its chats as they are instead of starting over.
+                None => {
+                    eprintln!("merel-signal: the connection with Signal closed; connecting again");
+                    messages = connect_again(&mut manager).await?;
+                }
             },
             line = lines.next_line() => match line? {
                 Some(line) => match serde_json::from_str::<Command>(&line) {

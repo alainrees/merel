@@ -535,6 +535,22 @@ mod tests {
         assert!(crate::certificates::outgoing(&e.keys, &account(), &Draft { chat: Some(ChatTag::default()), ..plain_mail }, Vec::new()).is_err());
     }
 
+    /// Signal encrypts end to end itself: a chat message, a reaction or an edit for a Signal
+    /// account goes to the Signal mailbox as it is, without OpenPGP or S/MIME.
+    #[test]
+    fn signal_chat_goes_out_as_it_is() {
+        let e = Engine::sample();
+        let signal = Account { protocol: Protocol::Signal, ..account() };
+        let tag = ChatTag { reaction_to: Some("<5.jan@signal.invalid>".into()), ..ChatTag::default() };
+        let draft =
+            Draft {
+                to: vec![addr("jan@signal.invalid")], body: "❤️".into(), chat: Some(tag), encrypt: false, sign: Some(false), ..Draft::default()
+            };
+        let raw = merel_smtp::build_for_store(&signal.address, &draft).unwrap().formatted();
+        let sent = crate::certificates::outgoing(&e.keys, &signal, &draft, raw.clone()).unwrap();
+        assert_eq!(sent, raw);
+    }
+
     /// A message as Delta Chat sends it: everything inside the encryption, outside only the
     /// address, `[...]` as the subject and a date days off.
     fn from_delta_chat(sender: &SecretKey, to: &merel_pgp::PublicKey, inner: &str) -> Vec<u8> {
