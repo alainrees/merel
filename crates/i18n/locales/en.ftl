@@ -791,6 +791,7 @@ chat-unread-label = { $title }, { $count } unread
 chat-mine = You: { $text }
 chat-encrypted = End-to-end encrypted
 chat-loading = Fetching message…
+chat-to-newest = To the newest message
 chat-not-sent = Not sent: { $reason }
 chat-input = Type a message
 chat-input-hint = Type a message to { $name }…

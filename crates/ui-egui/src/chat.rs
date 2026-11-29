@@ -63,6 +63,9 @@ pub struct State {
     pub error: Option<String>,
     /// The message on its way, by outbox id.
     pub sending: Option<u64>,
+    /// The message the open chat is held at while one reads back, so that text coming in
+    /// above it does not move what is on screen.
+    pub anchor: Option<Anchor>,
     /// The invitation link on show, with its account.
     pub invite: Option<(String, String)>,
     /// When the link was last copied (egui time), to say so for a moment.
@@ -80,6 +83,30 @@ pub struct State {
 }
 
 /// The window for a new chat: the Signal contacts to pick from, as Signal's pencil shows them.
+/// Where a message stood in the visible part of a chat, and where the visible part stood.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Anchor {
+    pub chat: String,
+    pub message: String,
+    /// From the top of the visible part to the top of the message.
+    pub from_top: f32,
+    /// The top of the visible part in the chat, as it should be on the next frame.
+    pub view_top: f32,
+}
+
+impl Anchor {
+    /// How far the visible part has to move for the message to stay put, when the message
+    /// now begins `top` into the chat and the visible part at `view_top`: only when the
+    /// visible part stood still and the message moved, because text above it came in.
+    pub fn correction(&self, chat: &str, message: &str, top: f32, view_top: f32) -> Option<f32> {
+        if self.chat != chat || self.message != message || (self.view_top - view_top).abs() > 0.5 {
+            return None;
+        }
+        let moved = top - view_top - self.from_top;
+        (moved.abs() > 0.5).then_some(moved)
+    }
+}
+
 #[derive(Default)]
 pub struct NewChat {
     /// The account to chat from.
@@ -629,41 +656,60 @@ fn conversation(app: &mut MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat) {
             let mut listen = None;
             let mut edit = None;
             let mut delete = None;
-            egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
-                let mut day = None;
-                let mut previous: Option<String> = None;
-                for id in &chat.messages {
-                    let Some(m) = app.engine.session.message(id) else { continue };
-                    let date = to_local(m.date).date();
-                    if day != Some(date) {
-                        day = Some(date);
-                        previous = None;
-                        day_line(ui, t, &day_label(date));
+            let held = app.chat.anchor.clone();
+            // Each chat its own place; a chat opened anew starts at its newest message.
+            let out = egui::ScrollArea::vertical().id_salt(("chat-messages", &chat.id)).auto_shrink(false).stick_to_bottom(true).show_viewport(
+                ui,
+                |ui, view| {
+                    let origin = ui.max_rect().top();
+                    // The first message in sight, to hold the chat at, and how far to move to hold it.
+                    let mut first: Option<(String, f32)> = None;
+                    let mut correction = None;
+                    let mut day = None;
+                    let mut previous: Option<String> = None;
+                    for id in &chat.messages {
+                        let Some(m) = app.engine.session.message(id) else { continue };
+                        let date = to_local(m.date).date();
+                        if day != Some(date) {
+                            day = Some(date);
+                            previous = None;
+                            day_line(ui, t, &day_label(date));
+                        }
+                        let from = m.from.email().to_lowercase();
+                        let first_of_run = previous.as_deref() != Some(from.as_str());
+                        previous = Some(from);
+                        let top = ui.cursor().top() - origin;
+                        let clicked = bubble(app, ui, t, chat, id, first_of_run);
+                        if first.is_none() && ui.cursor().top() - origin > view.top() {
+                            first = Some((id.clone(), top));
+                        }
+                        if let Some(d) = held.as_ref().and_then(|a| a.correction(&chat.id, id, top, view.top())) {
+                            correction = Some((id.clone(), top, d));
+                        }
+                        match clicked {
+                            Some(Clicked::React(emoji)) => react = Some((id.clone(), emoji)),
+                            Some(Clicked::Reply) => reply = Some(id.clone()),
+                            Some(Clicked::Picture(n)) => picture = Some((id.clone(), n)),
+                            Some(Clicked::Save(n)) => save = Some((id.clone(), n)),
+                            Some(Clicked::Voice(n, ask)) => listen = Some((id.clone(), n, ask)),
+                            Some(Clicked::Edit) => edit = Some(id.clone()),
+                            Some(Clicked::Delete) => delete = Some(id.clone()),
+                            None => {}
+                        }
                     }
-                    let from = m.from.email().to_lowercase();
-                    let first_of_run = previous.as_deref() != Some(from.as_str());
-                    previous = Some(from);
-                    match bubble(app, ui, t, chat, id, first_of_run) {
-                        Some(Clicked::React(emoji)) => react = Some((id.clone(), emoji)),
-                        Some(Clicked::Reply) => reply = Some(id.clone()),
-                        Some(Clicked::Picture(n)) => picture = Some((id.clone(), n)),
-                        Some(Clicked::Save(n)) => save = Some((id.clone(), n)),
-                        Some(Clicked::Voice(n, ask)) => listen = Some((id.clone(), n, ask)),
-                        Some(Clicked::Edit) => edit = Some(id.clone()),
-                        Some(Clicked::Delete) => delete = Some(id.clone()),
-                        None => {}
+                    let waiting = waiting_in(app, chat);
+                    if !waiting.is_empty() {
+                        if day != Some(Local::now().date_naive()) {
+                            day_line(ui, t, &tr("chat-today"));
+                        }
+                        for w in waiting {
+                            waiting_bubble(ui, t, chat, w);
+                        }
                     }
-                }
-                let waiting = waiting_in(app, chat);
-                if !waiting.is_empty() {
-                    if day != Some(Local::now().date_naive()) {
-                        day_line(ui, t, &tr("chat-today"));
-                    }
-                    for w in waiting {
-                        waiting_bubble(ui, t, chat, w);
-                    }
-                }
-            });
+                    (first, correction, view.top())
+                },
+            );
+            hold_in_place(app, ui, t, chat, out);
             let file = |app: &MailApp, (id, n): &(String, usize)| app.engine.session.bodies.get(id).and_then(|b| b.attachments.get(*n).cloned());
             if let Some(a) = picture.as_ref().and_then(|p| file(app, p)) {
                 let uri = crate::attachments::preview_uri(&picture.as_ref().map(|p| p.0.clone()).unwrap_or_default(), picture.map_or(0, |p| p.1));
@@ -698,6 +744,56 @@ fn conversation(app: &mut MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat) {
             }
         });
     });
+}
+
+/// What the messages of a chat showed: the first message in sight and where it begins, the
+/// message to hold with where it begins and how far it moved, and the top of what is in sight.
+type InSight = (Option<(String, f32)>, Option<(String, f32, f32)>, f32);
+
+/// Keeps the message one reads where it is while text above it comes in, and offers an
+/// arrow down to the newest message while one reads back, as Signal does.
+fn hold_in_place(app: &mut MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat, out: egui::scroll_area::ScrollAreaOutput<InSight>) {
+    let (first, correction, view_top) = out.inner;
+    let height = out.inner_rect.height();
+    let end = (out.content_size.y - height).max(0.0);
+    let at_end = view_top >= end - 4.0;
+    let mut state = out.state;
+    if at_end {
+        // At the newest message the chat follows what comes in; nothing to hold.
+        app.chat.anchor = None;
+    } else if let Some((message, top, d)) = correction {
+        let held = app.chat.anchor.take();
+        state.offset.y = (view_top + d).max(0.0);
+        state.store(ui.ctx(), out.id);
+        ui.ctx().request_repaint();
+        app.chat.anchor =
+            Some(Anchor { chat: chat.id.clone(), message, from_top: held.map_or(top - view_top - d, |a| a.from_top), view_top: state.offset.y });
+        return;
+    } else {
+        app.chat.anchor = first.map(|(message, top)| Anchor { chat: chat.id.clone(), message, from_top: top - view_top, view_top });
+    }
+    if at_end {
+        return;
+    }
+    let size = vec2(36.0, 36.0);
+    let at = out.inner_rect.right_bottom() - vec2(size.x + 16.0, size.y + 12.0);
+    let label = tr("chat-to-newest");
+    let r = ui
+        .put(
+            egui::Rect::from_min_size(at, size),
+            egui::Button::image(Icon::ChevronDown.image(helder::ICON, t.text))
+                .fill(t.card)
+                .stroke(egui::Stroke::new(1.0, t.card_border))
+                .corner_radius(size.x / 2.0),
+        )
+        .on_hover_text(&label);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    if r.clicked() {
+        state.offset.y = end;
+        state.store(ui.ctx(), out.id);
+        app.chat.anchor = None;
+        ui.ctx().request_repaint();
+    }
 }
 
 /// Bellen, or Deelnemen while the others are in a meeting of this chat, or Terug naar het
@@ -822,9 +918,11 @@ fn bubble(app: &MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat, id: &str, first_o
                 }
                 ui.add_space(4.0);
             }
-            egui::Frame::new().fill(if mine { t.checked } else { t.window }).corner_radius(12).inner_margin(Margin::symmetric(12, 8)).show(
-                ui,
-                |ui| {
+            let shown = egui::Frame::new()
+                .fill(if mine { t.checked } else { t.window })
+                .corner_radius(12)
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
                     ui.set_max_width(max);
                     let quote = m.chat.as_ref().and_then(|c| c.quote.as_ref());
                     // The link's preview the sender's app sent along, unless switched off; its
@@ -902,12 +1000,12 @@ fn bubble(app: &MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat, id: &str, first_o
                             ui.label(RichText::new(tr("chat-edited")).size(12.0).color(t.text_dim));
                         }
                     }
-                },
-            );
+                });
             if !mine && reacts {
                 reply_button(ui, t, hovered, &mut accept);
                 react_button(ui, t, id, hovered, &mut accept);
             }
+            shown.response.rect
         });
         if signal && (reacts || deleted) {
             let over = ui.rect_contains_pointer(row.response.rect);
@@ -944,11 +1042,19 @@ fn bubble(app: &MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat, id: &str, first_o
             });
         }
         if reacts && !reactions.is_empty() {
-            ui.horizontal(|ui| {
-                if !mine {
-                    ui.add_space(40.0);
-                }
-                reaction_chips(ui, t, &reactions, &mut accept);
+            // As Signal shows them: half over the bubble's lower edge, at the corner away from
+            // the sender's side; under the others' messages on the right, under one's own left.
+            let bubble = row.inner;
+            let (x, layout) = if mine {
+                (bubble.left() + 8.0..=bubble.left() + 8.0 + REACTIONS_WIDTH, Layout::left_to_right(Align::Center))
+            } else {
+                (bubble.right() - 8.0 - REACTIONS_WIDTH..=bubble.right() - 8.0, Layout::right_to_left(Align::Center))
+            };
+            let top = bubble.bottom() - CHIP_HEIGHT / 2.0;
+            let rect = egui::Rect::from_x_y_ranges(x, top..=top + CHIP_HEIGHT);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                reaction_chips(ui, t, &reactions, !mine, &mut accept);
             });
         }
     });
@@ -1380,11 +1486,21 @@ fn reaction_menu(ui: &mut Ui, clicked: &mut Option<Clicked>) {
     ui.ctx().data_mut(|d| d.insert_temp(more_id, more));
 }
 
+/// How tall a reaction under a message is; it hangs half over the bubble.
+const CHIP_HEIGHT: f32 = 24.0;
+/// Room for the reactions under one message.
+const REACTIONS_WIDTH: f32 = 320.0;
+
 /// The reactions under a message: each emoji once with how many chose it, framed in the
 /// accent when one of them is the account's own. Clicking one reacts the same, or takes the
 /// account's own back; hovering says who.
-fn reaction_chips(ui: &mut Ui, t: &Tokens, reactions: &[merel_model::Reacted], clicked: &mut Option<Clicked>) {
-    for (emoji, count) in merel_model::Reacted::tally(reactions) {
+fn reaction_chips(ui: &mut Ui, t: &Tokens, reactions: &[merel_model::Reacted], right_to_left: bool, clicked: &mut Option<Clicked>) {
+    let mut tally = merel_model::Reacted::tally(reactions);
+    // Laid from the right, the first still reads first.
+    if right_to_left {
+        tally.reverse();
+    }
+    for (emoji, count) in tally {
         let mine = reactions.iter().any(|r| r.mine && r.emoji == emoji);
         let who: Vec<&str> = reactions.iter().filter(|r| r.emoji == emoji).map(|r| r.name.as_str()).collect();
         let button = match crate::emoji::image_of(ui.ctx(), &emoji, 16.0) {
@@ -1396,8 +1512,8 @@ fn reaction_chips(ui: &mut Ui, t: &Tokens, reactions: &[merel_model::Reacted], c
         let button = button
             .fill(if mine { t.checked } else { t.card })
             .stroke(egui::Stroke::new(1.0, if mine { t.accent } else { t.card_border }))
-            .corner_radius(10)
-            .min_size(vec2(32.0, 24.0));
+            .corner_radius(CHIP_HEIGHT / 2.0)
+            .min_size(vec2(CHIP_HEIGHT + 4.0, CHIP_HEIGHT));
         let r = ui.add(button);
         let names = who.join(", ");
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{emoji} {names}")));
@@ -1802,6 +1918,17 @@ pub fn ribbon(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_read_back_stays_put_when_text_comes_in_above_it() {
+        let held = Anchor { chat: "c".into(), message: "m".into(), from_top: 40.0, view_top: 1000.0 };
+        // Text above grew by 60: the chat moves along, so the message stays where it was.
+        assert_eq!(held.correction("c", "m", 1100.0, 1000.0), Some(60.0));
+        assert_eq!(held.correction("c", "m", 1040.0, 1000.0), None, "nothing moved");
+        assert_eq!(held.correction("c", "m", 1100.0, 1200.0), None, "one scrolled oneself");
+        assert_eq!(held.correction("c", "x", 1100.0, 1000.0), None, "another message");
+        assert_eq!(held.correction("d", "m", 1100.0, 1000.0), None, "another chat");
+    }
 
     #[test]
     fn times_show_the_hour_today_and_the_day_before() {

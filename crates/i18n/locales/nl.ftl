@@ -788,6 +788,7 @@ chat-unread-label = { $title }, { $count } ongelezen
 chat-mine = Jij: { $text }
 chat-encrypted = End-to-end versleuteld
 chat-loading = Bericht wordt opgehaald…
+chat-to-newest = Naar het nieuwste bericht
 chat-not-sent = Niet verzonden: { $reason }
 chat-input = Typ een bericht
 chat-input-hint = Typ een bericht aan { $name }…
