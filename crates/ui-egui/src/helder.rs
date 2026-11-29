@@ -1065,9 +1065,7 @@ enum Shape {
 const POPUP_GROUND: f32 = 12.0;
 const POPUP_CARD: f32 = 16.0;
 /// The screen height a popup leaves free, for the menu bar, the Dock or taskbar and its title bar.
-pub const POPUP_SCREEN_ROOM: f32 = 140.0;
-/// The room a popup's ground and card take above and below its content.
-pub const POPUP_CHROME: f32 = 2.0 * (POPUP_GROUND + POPUP_CARD);
+const POPUP_SCREEN_ROOM: f32 = 140.0;
 
 fn own_window<R>(
     ctx: &egui::Context,
@@ -1083,10 +1081,17 @@ fn own_window<R>(
     // off screen or behind the main one. Inside the main window (embedded) egui places it.
     let main = if ctx.embed_viewports() { None } else { ctx.input(|i| i.viewport().outer_rect) };
     let height_id = egui::Id::new(id).with("popup-height");
+    let width_id = egui::Id::new(id).with("popup-width");
+    let content_id = egui::Id::new(id).with("popup-content");
     let height: Option<f32> = ctx.data(|d| d.get_temp(height_id));
     let size = match shape {
         Shape::Item(size) => size,
-        Shape::Popup(width, _) => vec2(width + 2.0 * (POPUP_GROUND + POPUP_CARD), height.unwrap_or(200.0)),
+        Shape::Popup(width, _) => {
+            // As wide as the user last made it, never narrower than the dialog was made for.
+            let wide = width + 2.0 * (POPUP_GROUND + POPUP_CARD);
+            let made: Option<f32> = ctx.data(|d| d.get_temp(width_id));
+            vec2(made.map_or(wide, |m| m.max(wide)), height.unwrap_or(200.0))
+        }
     };
     // A dialog is placed for good once its height is known, so it is centred as it is.
     let settled = matches!(shape, Shape::Item(_)) || height.is_some();
@@ -1125,8 +1130,9 @@ fn own_window<R>(
     let mut builder = egui::ViewportBuilder::default().with_title(title).with_visible(true).with_inner_size(size);
     // A dialog keeps all three title bar buttons and can be made larger; it takes its content's
     // height again when that changes.
-    if let Shape::Item(_) = shape {
-        builder = builder.with_min_inner_size(vec2(480.0, 360.0));
+    match shape {
+        Shape::Item(_) => builder = builder.with_min_inner_size(vec2(480.0, 360.0)),
+        Shape::Popup(width, _) => builder = builder.with_min_inner_size(vec2(width + 2.0 * (POPUP_GROUND + POPUP_CARD), 160.0)),
     }
     if let Some(at) = place {
         builder = builder.with_position(at);
@@ -1159,15 +1165,41 @@ fn own_window<R>(
                 });
             }
             Shape::Popup(width, card) => {
+                // The user can make a dialog wider; it then keeps that width.
+                // Only once it is placed: before that the system may still report another size.
+                if let Some(r) = ui.input(|i| i.viewport().inner_rect)
+                    && settled
+                    && !new
+                    && (r.width() - size.x).abs() > 0.5
+                {
+                    ui.ctx().data_mut(|d| d.insert_temp(width_id, r.width()));
+                }
+                // No taller than the screen leaves room for; what does not fit then scrolls.
+                let tallest = ui.input(|i| i.viewport().monitor_size).map_or(f32::INFINITY, |m| (m.y - POPUP_SCREEN_ROOM).max(240.0));
+                let content: Option<f32> = ui.ctx().data(|d| d.get_temp(content_id));
                 egui::CentralPanel::default().frame(Frame::NONE.fill(t.window).inner_margin(POPUP_GROUND)).show(ui, |ui| {
+                    // The card fills the window's width, as wide as the user made it.
+                    let inner = (ui.available_width() - 2.0 * POPUP_CARD).max(width);
                     let frame = if card { card_frame(t) } else { Frame::NONE };
-                    let card = frame.inner_margin(POPUP_CARD).show(ui, |ui| {
-                        ui.set_width(width);
-                        secondary(ui, t, &mut add)
-                    });
+                    let mut draw = |ui: &mut Ui| {
+                        frame.inner_margin(POPUP_CARD).show(ui, |ui| {
+                            ui.set_width(inner);
+                            secondary(ui, t, &mut add)
+                        })
+                    };
+                    // Only a dialog taller than the screen scrolls, the whole card at once. Its
+                    // height is the most it may take, not the window's of the frame before.
+                    let card = if content.is_some_and(|h| h + 2.0 * POPUP_GROUND > tallest) {
+                        let most = tallest - 2.0 * POPUP_GROUND;
+                        egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(most).min_scrolled_height(most).show(ui, draw).inner
+                    } else {
+                        draw(ui)
+                    };
                     out = Some(card.inner);
-                    // The window takes the height of what it shows.
-                    let height = (card.response.rect.height() + 2.0 * POPUP_GROUND).ceil();
+                    // The window takes the height of what it shows, as far as the screen allows.
+                    let full = card.response.rect.height();
+                    ui.ctx().data_mut(|d| d.insert_temp(content_id, full));
+                    let height = (full + 2.0 * POPUP_GROUND).min(tallest).ceil();
                     if (height - size.y).abs() > 0.5 {
                         ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
                         ui.ctx().request_repaint();
