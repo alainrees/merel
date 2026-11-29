@@ -346,7 +346,19 @@ impl Painter<'_> {
             Align::Left => Vec::new(),
             align => {
                 let room = ui.available_width();
-                self.line_widths(ui, inlines, size)
+                let widths = self.line_widths(ui, inlines, size);
+                // Text too long for one line wraps, and every line it wraps into is centred
+                // (or right-aligned) too, as in a browser. egui can do that for one piece of
+                // text, so plain text is laid out whole; links, pictures and marked words keep
+                // the row-by-row drawing below.
+                if widths.iter().any(|&w| w > room)
+                    && let Some(job) = self.aligned_job(ui, inlines, size)
+                {
+                    let place = if align == Align::Right { egui::Align::Max } else { egui::Align::Center };
+                    ui.with_layout(egui::Layout::top_down(place), |ui| ui.add(egui::Label::new(job).halign(place).wrap()));
+                    return;
+                }
+                widths
                     .into_iter()
                     .map(|w| {
                         if w > room {
@@ -430,6 +442,29 @@ impl Painter<'_> {
                 }
             }
         });
+    }
+
+    /// `inlines` as one piece of text, to wrap into aligned lines, when they are
+    /// only text in plain colours (no link, picture, underline or word a search found).
+    fn aligned_job(&self, ui: &Ui, inlines: &[Inline], size: f32) -> Option<egui::text::LayoutJob> {
+        let mut job = egui::text::LayoutJob::default();
+        for inline in inlines {
+            match inline {
+                Inline::Text { style, .. } if style.size == Some(0) => {}
+                Inline::Text { text, style } if !style.underline && !style.strike && !self.found.is_some_and(|f| f.contains_key(text)) => {
+                    self.rich(text, *style, size).color(self.ink_of(*style)).append_to(
+                        &mut job,
+                        ui.style(),
+                        egui::FontSelection::Default,
+                        egui::Align::Min,
+                    );
+                }
+                Inline::Break => job.append("\n", 0.0, egui::TextFormat::default()),
+                _ => return None,
+            }
+        }
+        job.wrap.max_width = ui.available_width();
+        Some(job)
     }
 
     /// How wide each line of `inlines` is, written out without wrapping.
@@ -792,5 +827,32 @@ mod tests {
         h.get_by_label("mail Sanne").click();
         h.run();
         assert_eq!(*clicked.borrow(), None);
+    }
+
+    #[test]
+    fn big_text_gets_a_line_of_its_size_and_a_centred_heading_stays_centred_when_it_wraps() {
+        // A LinkedIn digest: "116" at 64 px ran through "profielweergaven" under it, the
+        // heading and the line under it overlapped, and that line, too long for one row, went
+        // to the left instead of staying centred. Outlook draws all three apart and centred.
+        let doc = merel_html::parse(include_str!("../../html/testdata/linkedin.html"));
+        for width in [900.0, 420.0] {
+            let t = Tokens::light();
+            let doc = doc.clone();
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 1200.0)).build_ui(move |ui| {
+                show(ui, &t, &doc, &[], "linkedin", None, true, None);
+            });
+            for _ in 0..4 {
+                h.run();
+            }
+            let number = h.get_by_label("116").rect();
+            let views = h.get_by_label("profielweergaven").rect();
+            assert!(number.height() >= 64.0, "a line as tall as 64 px text: {number:?}");
+            assert!(views.top() >= number.bottom() - 0.5, "the number stays above its word at {width}: {number:?} {views:?}");
+            let title = h.get_by_label("Uw profiel is indrukwekkend").rect();
+            let line = h.get_by_label("Uw Premium-abonnement kan u helpen uw profiel te versterken.").rect();
+            assert!(line.top() >= title.bottom() - 0.5, "the heading stays above its line at {width}: {title:?} {line:?}");
+            assert!((line.center().x - title.center().x).abs() < 1.0, "both centred at {width}: {title:?} {line:?}");
+            assert!((views.center().x - number.center().x).abs() < 1.0, "{number:?} {views:?}");
+        }
     }
 }
