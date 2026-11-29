@@ -254,6 +254,12 @@ pub fn line_height(value: &str, size: f32) -> Option<f32> {
     px(&v).filter(|&px| px > 0.0)
 }
 
+/// The factor of a `line-height` given as a bare number (`1.25`), which text inherits as a
+/// factor rather than as the pixels it came to.
+pub fn line_factor(value: &str) -> Option<f32> {
+    value.trim().parse::<f32>().ok().filter(|f| f.is_finite() && *f > 0.0)
+}
+
 /// A width: pixels or a percentage of the room there is.
 pub fn length(value: &str) -> Option<Length> {
     let v = value.trim();

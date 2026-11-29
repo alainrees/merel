@@ -184,6 +184,10 @@ pub struct Style {
     /// How far apart the lines of the text are, in pixels (`line-height`); the font's own
     /// spacing when unset.
     pub line: Option<u8>,
+    /// The factor `line` came from, in hundredths, when the message gave a bare number
+    /// (`line-height: 1.25`): such a factor is inherited as a factor, so text of another size
+    /// further in gets lines that suit its own size, as in a browser.
+    pub line_factor: Option<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -564,8 +568,16 @@ impl Builder<'_> {
         if let Some(px) = css.get("font-size").and_then(css::px) {
             s.size = Some(px.clamp(0.0, 72.0).round() as u8);
         }
-        if let Some(px) = css.get("line-height").and_then(|v| css::line_height(v, s.size.map_or(16.0, f32::from))) {
-            s.line = Some(px.clamp(0.0, 200.0).round() as u8);
+        let size = s.size.map_or(16.0, f32::from);
+        if let Some(value) = css.get("line-height") {
+            if let Some(px) = css::line_height(value, size) {
+                s.line = Some(px.clamp(0.0, 200.0).round() as u8);
+                s.line_factor = css::line_factor(value).map(|f| (f * 100.0).clamp(1.0, 1000.0).round() as u16);
+            }
+        } else if let Some(f) = s.line_factor
+            && s.size != style.size
+        {
+            s.line = Some((size * f32::from(f) / 100.0).clamp(0.0, 200.0).round() as u8);
         }
         match css.get("font-weight") {
             Some("bold" | "bolder" | "600" | "700" | "800" | "900") => s.bold = true,
@@ -1397,5 +1409,37 @@ mod tests {
             inlines.iter().all(|i| !matches!(i, Inline::Text { text, style } if !text.trim().is_empty() && style.line != Some(26))),
             "26 px between lines"
         );
+    }
+
+    #[test]
+    fn a_line_height_factor_suits_every_text_size_inside() {
+        // Rebuilt after a LinkedIn digest where the 64 px number ran through the line under it:
+        // `line-height: 1.25` on the table became 20 px for all the text in it.
+        let d = parse(include_str!("../testdata/linkedin.html"));
+        let mut runs = Vec::new();
+        for_each_run(&d.blocks, &mut |inlines| runs.extend(inlines));
+        let style_of = |word: &str| {
+            runs.iter()
+                .find_map(|i| match i {
+                    Inline::Text { text, style } if text.trim() == word => Some(*style),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{word} is in the mail"))
+        };
+        let number = style_of("116");
+        assert_eq!((number.size, number.line), (Some(64), Some(80)), "64 px × 1.25");
+        assert_eq!(style_of("profielweergaven").line, Some(20), "16 px × 1.25");
+        let heading = style_of("Uw profiel is indrukwekkend");
+        assert_eq!((heading.size, heading.line), (Some(24), Some(30)), "24 px × 1.25");
+        // A length is inherited as the pixels it came to, as in a browser.
+        let d = parse(r#"<div style="line-height:20px"><span style="font-size:40px">groot</span></div>"#);
+        let mut lines = Vec::new();
+        for_each_run(&d.blocks, &mut |inlines| {
+            lines.extend(inlines.iter().filter_map(|i| match i {
+                Inline::Text { style, .. } => Some(style.line),
+                _ => None,
+            }))
+        });
+        assert_eq!(lines, [Some(20)]);
     }
 }
