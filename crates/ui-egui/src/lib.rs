@@ -6074,7 +6074,16 @@ mod tests {
         h.get_by_label("Wissen wat het filter heeft geleerd").click();
         h.run();
         assert_eq!(h.state().engine.session.learned, merel_model::Learned::default());
-        h.get_by_label("Sluiten").click();
+        // A long address on a list stays clear of the button that takes it off.
+        h.state_mut().run("junk.block", json!({ "entry": "messages-noreply-with-a-long-name@notifications.example.com" }));
+        h.run();
+        let address = h.get_by_label_contains("messages-noreply").rect();
+        for remove in h.query_all_by_label("Weghalen") {
+            assert!(!address.intersects(remove.rect()), "{address:?} runs into {:?}", remove.rect());
+        }
+        // There is no Sluiten button: the title bar's button or Escape closes the window.
+        assert!(h.query_by_label("Sluiten").is_none());
+        h.key_press(egui::Key::Escape);
         h.run();
         assert!(h.state().junk.is_none());
 

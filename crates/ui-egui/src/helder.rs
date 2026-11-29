@@ -524,8 +524,13 @@ pub fn number_field(ui: &mut Ui, t: &Tokens, text: &mut String, hint: &str) -> R
 /// A link-like button that adds a row to a form, such as "E-mail toevoegen": a plus and the
 /// text in the app colour.
 pub fn add_link(ui: &mut Ui, t: &Tokens, text: &str) -> Response {
+    icon_link(ui, t, Icon::Plus, text)
+}
+
+/// A quiet link with its own icon, such as Wissen with an eraser.
+pub fn icon_link(ui: &mut Ui, t: &Tokens, icon: Icon, text: &str) -> Response {
     ui.add(
-        egui::Button::image_and_text(Icon::Plus.image(ICON, t.accent_text), RichText::new(text).size(14.0).color(t.accent_text))
+        egui::Button::image_and_text(icon.image(ICON, t.accent_text), RichText::new(text).size(14.0).color(t.accent_text))
             .frame_when_inactive(false)
             .corner_radius(CONTROL_RADIUS)
             .min_size(vec2(0.0, 32.0)),
@@ -1059,6 +1064,10 @@ enum Shape {
 /// The room around a popup's card, and the card's own margin.
 const POPUP_GROUND: f32 = 12.0;
 const POPUP_CARD: f32 = 16.0;
+/// The screen height a popup leaves free, for the menu bar, the Dock or taskbar and its title bar.
+pub const POPUP_SCREEN_ROOM: f32 = 140.0;
+/// The room a popup's ground and card take above and below its content.
+pub const POPUP_CHROME: f32 = 2.0 * (POPUP_GROUND + POPUP_CARD);
 
 fn own_window<R>(
     ctx: &egui::Context,
