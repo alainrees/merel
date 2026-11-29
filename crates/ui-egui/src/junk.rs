@@ -124,16 +124,15 @@ pub fn window(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
         let counts = [("junk", learned_junk.into()), ("good", learned_good.into()), ("min", merel_model::MIN_TRAINED.into())];
         let ready = learned_junk >= merel_model::MIN_TRAINED && learned_good >= merel_model::MIN_TRAINED;
         let status = crate::i18n::tr_args(if ready { "junk-learning-status" } else { "junk-learning-waiting" }, &counts);
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(status).size(12.0).color(t.text_dim)).wrap());
-            if learned_junk + learned_good > 0 {
-                helder::right(ui, |ui| {
-                    if helder::add_link(ui, t, &tr("junk-learning-forget")).clicked() {
-                        action = Some(Action::Unlearn);
-                    }
-                });
+        // The status wraps over the whole width, so the link gets a line of its own below it:
+        // side by side the two ran into each other.
+        ui.add(egui::Label::new(RichText::new(status).size(12.0).color(t.text_dim)).wrap());
+        if learned_junk + learned_good > 0 {
+            ui.add_space(4.0);
+            if helder::add_link(ui, t, &tr("junk-learning-forget")).on_hover_text(tr("junk-learning-forget-hint")).clicked() {
+                action = Some(Action::Unlearn);
             }
-        });
+        }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             helder::right(ui, |ui| {

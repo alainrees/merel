@@ -710,29 +710,30 @@ quick-step-edit = Edit quick step
 
 ## Ongewenste e-mail
 
-junk-entry-rule = Fill in an email address or a domain, such as name@example.org or example.org.
+junk-entry-rule = Enter an email address or a domain name, for example name@example.org or example.org.
 junk-remove = Remove
 junk-remove-hint = Take off the list
 junk-entry-hint = name@example.org or example.org
 junk-block = Block
 junk-trust = Trust
 junk-blocked = Blocked senders
-junk-blocked-none = Nobody blocked yet.
+junk-blocked-none = You haven't blocked anyone yet.
 junk-safe = Safe senders
-junk-safe-none = Your contacts are always safe.
+junk-safe-none = Your contacts always count as safe.
 junk-level = Level
 junk-level-standard = Standard
-junk-level-standard-hint = Mail from blocked senders, and what the learning filter recognises, goes to Junk Email; your mail provider filters the rest.
+junk-level-standard-hint = Mail from blocked senders and mail the learning filter recognises goes to Junk Email. Merel leaves the rest to your mail provider.
 junk-level-high = High
-junk-level-high-hint = Also mail from a sender with the marks of phishing: the name of a contact with another address, or a domain that looks like a well-known one.
+junk-level-high-hint = Merel also moves mail from senders that show signs of phishing, such as the name of one of your contacts with a different email address, or a domain name that closely resembles a well-known one.
 junk-level-safe-only = Safe lists only
-junk-level-safe-only-hint = Everything not from a contact, a safe sender or yourself goes to Junk Email. Look there regularly then.
+junk-level-safe-only-hint = All mail that does not come from a contact, a safe sender or yourself goes to Junk Email, so check that folder regularly.
 junk-learning = Learning filter
 junk-learning-on = Learn from what I mark as junk
-junk-learning-hint = Merel learns from what you move to Junk Email or take back out of it, and from mail from your contacts and safe senders. New mail that looks like what you marked as junk then goes to Junk Email by itself. This stays on this computer: nothing from your mail goes out, and the file holds no readable words.
-junk-learning-status = Learned from { $junk } junk and { $good } good messages.
-junk-learning-waiting = Learned from { $junk } junk and { $good } good messages. The filter starts once it knows { $min } of each.
-junk-learning-forget = Forget what the filter learned
+junk-learning-hint = Merel learns from the messages you move to Junk Email or take back out of it, and from mail from your contacts and safe senders. When new mail resembles what you marked as junk before, it goes to Junk Email by itself. What the filter learns stays on this computer and holds no readable text from your mail.
+junk-learning-status = So far the filter has learned from { $junk } junk and { $good } wanted messages.
+junk-learning-waiting = So far the filter has learned from { $junk } junk and { $good } wanted messages. It starts filtering once it knows at least { $min } of each.
+junk-learning-forget = Erase what the filter has learned
+junk-learning-forget-hint = The filter starts again from scratch. Your blocked and safe senders stay as they are.
 
 ## Opruimen
 
@@ -1868,7 +1869,7 @@ folder-kind-deleted = Deleted Items
 calendar-mine = My calendar
 calendar-unnamed = Unnamed calendar
 calendar-read-only = You can only view this calendar; choose another one.
-junk-intro = Mail from a blocked sender or a blocked domain goes straight to Junk Email when it arrives. Safe senders and your contacts never end up there. Your mail provider filters too; what it sees as junk is in that folder as well.
+junk-intro = Mail from a sender or domain you blocked goes straight to Junk Email when it arrives. Mail from your contacts and safe senders never ends up there. Your mail provider also filters on its own, and whatever it marks as junk lands in this folder too.
 
 ## Chat invitations
 

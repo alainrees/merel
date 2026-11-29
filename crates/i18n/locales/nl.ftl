@@ -717,29 +717,30 @@ quick-step-edit = Snelle stap bewerken
 
 ## Ongewenste e-mail
 
-junk-entry-rule = Vul een e-mailadres of een domein in, zoals naam@voorbeeld.nl of voorbeeld.nl.
+junk-entry-rule = Vul een e-mailadres of een domeinnaam in, bijvoorbeeld naam@voorbeeld.nl of voorbeeld.nl.
 junk-remove = Weghalen
 junk-remove-hint = Van de lijst halen
 junk-entry-hint = naam@voorbeeld.nl of voorbeeld.nl
 junk-block = Blokkeren
 junk-trust = Vertrouwen
 junk-blocked = Geblokkeerde afzenders
-junk-blocked-none = Nog niemand geblokkeerd.
+junk-blocked-none = Je hebt nog niemand geblokkeerd.
 junk-safe = Veilige afzenders
-junk-safe-none = Je contacten zijn altijd veilig.
+junk-safe-none = Je contacten gelden altijd als veilig.
 junk-level = Niveau
 junk-level-standard = Standaard
-junk-level-standard-hint = Mail van geblokkeerde afzenders, en wat het lerende filter herkent, gaat naar Ongewenste e-mail; je mailprovider filtert de rest.
+junk-level-standard-hint = Mail van geblokkeerde afzenders en mail die het lerende filter herkent, gaat naar Ongewenste e-mail. De rest laat Merel over aan je mailprovider.
 junk-level-high = Hoog
-junk-level-high-hint = Ook mail van een afzender met kenmerken van phishing: de naam van een contact met een ander adres, of een domein dat op een bekend domein lijkt.
+junk-level-high-hint = Merel verplaatst ook mail van afzenders die kenmerken van phishing vertonen, bijvoorbeeld de naam van een van je contacten met een ander e-mailadres, of een domeinnaam die sterk op een bekende domeinnaam lijkt.
 junk-level-safe-only = Alleen veilige lijsten
-junk-level-safe-only-hint = Alles wat niet van een contact, een veilige afzender of jezelf komt, gaat naar Ongewenste e-mail. Kijk daar dan regelmatig.
+junk-level-safe-only-hint = Alle mail die niet van een contact, een veilige afzender of jezelf komt, gaat naar Ongewenste e-mail. Kijk die map dan wel regelmatig na.
 junk-learning = Lerend filter
 junk-learning-on = Leren van wat ik als ongewenst aanmerk
-junk-learning-hint = Merel leert van wat je naar Ongewenste e-mail verplaatst of eruit terughaalt, en van mail van je contacten en veilige afzenders. Nieuwe mail die lijkt op wat je als ongewenst aanmerkte, gaat dan vanzelf naar Ongewenste e-mail. Dit blijft op deze computer: er gaat niets uit je mail naar buiten, en het bestand bevat geen leesbare woorden.
-junk-learning-status = Geleerd van { $junk } ongewenste en { $good } goede berichten.
-junk-learning-waiting = Geleerd van { $junk } ongewenste en { $good } goede berichten. Het filter begint zodra het er van allebei { $min } kent.
-junk-learning-forget = Vergeten wat het filter leerde
+junk-learning-hint = Merel leert van de berichten die je naar Ongewenste e-mail verplaatst of daar weer uit haalt, en van mail van je contacten en veilige afzenders. Lijkt nieuwe mail op wat je eerder als ongewenst hebt aangemerkt, dan gaat die vanzelf naar Ongewenste e-mail. Wat het filter leert, blijft op deze computer en bevat geen leesbare tekst uit je mail.
+junk-learning-status = Het filter heeft tot nu toe geleerd van { $junk } ongewenste en { $good } gewenste berichten.
+junk-learning-waiting = Het filter heeft tot nu toe geleerd van { $junk } ongewenste en { $good } gewenste berichten. Het gaat pas filteren als het van allebei minstens { $min } berichten kent.
+junk-learning-forget = Wissen wat het filter heeft geleerd
+junk-learning-forget-hint = Het filter begint dan weer bij nul. Je geblokkeerde en veilige afzenders blijven gewoon staan.
 
 ## Opruimen
 
@@ -1853,7 +1854,7 @@ folder-kind-deleted = Verwijderde items
 calendar-mine = Mijn agenda
 calendar-unnamed = Naamloze agenda
 calendar-read-only = Deze agenda kun je alleen bekijken; kies een andere agenda.
-junk-intro = Mail van een geblokkeerde afzender of een geblokkeerd domein gaat bij aankomst meteen naar Ongewenste e-mail. Veilige afzenders en je contacten komen daar nooit in. Je mailprovider filtert daarnaast zelf; wat die als ongewenst ziet, staat ook in die map.
+junk-intro = Mail van een afzender of domein dat je hebt geblokkeerd, gaat bij aankomst meteen naar Ongewenste e-mail. Mail van je contacten en van veilige afzenders komt daar nooit terecht. Je mailprovider filtert daarnaast zelf ook, en wat die als ongewenst aanmerkt, komt eveneens in deze map.
 
 ## Chat invitations
 
