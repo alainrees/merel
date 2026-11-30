@@ -1656,6 +1656,7 @@ search-recent-clear = Clear list
 conn-no-thread = Could not start a background task.
 conn-stopped = The connection has stopped.
 conn-not-connected = This account is not connected.
+conn-lost = There is no connection to the server right now. Merel keeps trying on its own.
 conn-login = The server does not accept the user name or the password.
 conn-bad-name = A name is not allowed.
 conn-smtp-login = The outgoing server does not accept the user name or the password.

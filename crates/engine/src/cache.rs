@@ -127,6 +127,7 @@ impl Cache {
                 Some(account_id.clone())
             }
             Event::Failed { .. }
+            | Event::Offline { .. }
             | Event::JobFailed { .. }
             | Event::ItemsFailed { .. }
             | Event::Sent { .. }

@@ -594,6 +594,20 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_gone_for_now_is_offline_without_a_message() {
+        let mut s = Session::with_accounts(vec![account("acc", "Werk")]);
+        connected(&mut s);
+        s.loading.insert("acc/INBOX".into());
+        s.apply(Event::Offline { account_id: "acc".into(), loading: Some("acc/INBOX".into()) });
+        assert_eq!(s.status.get("acc"), Some(&crate::AccountStatus::Offline));
+        assert!(!s.loading.contains("acc/INBOX"), "the folder stops waiting");
+        // Syncing by hand connects again at once.
+        s.take_jobs();
+        s.run("sync.now", &Value::Null).unwrap();
+        assert_eq!(s.take_jobs(), vec![Job::Connect { account_id: "acc".into() }]);
+    }
+
+    #[test]
     fn a_connected_store_is_asked_for_its_items_and_mirrored() {
         let mut s = Session::with_accounts(vec![account("acc", "Werk")]);
         s.take_jobs();

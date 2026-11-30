@@ -6931,7 +6931,9 @@ mod tests {
         let mut h = harness();
         h.state_mut().module = Module::Calendar;
         h.state_mut().calendar.view = calendar::View::Month;
-        h.state_mut().calendar.focus = calendar::today();
+        // Two weeks on: that month shows at least four Mondays of the series, also when today is
+        // the last Monday of a month (the series starts this week, so this month may hold one).
+        h.state_mut().calendar.focus = calendar::today().checked_add_days(chrono::Days::new(14)).expect("two weeks on");
         h.run();
         let series = |h: &egui_kittest::Harness<'static, MailApp>| h.query_all_by_label_contains("Weekstart").count();
         let before = series(&h);

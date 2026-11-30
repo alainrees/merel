@@ -1641,6 +1641,7 @@ search-recent-clear = Lijst wissen
 conn-no-thread = Kon geen achtergrondtaak starten.
 conn-stopped = De verbinding is gestopt.
 conn-not-connected = Dit account is niet verbonden.
+conn-lost = Er is nu even geen verbinding met de server. Merel probeert het vanzelf opnieuw.
 conn-login = De server accepteert de gebruikersnaam of het wachtwoord niet.
 conn-bad-name = Een naam is niet toegestaan.
 conn-smtp-login = De uitgaande server accepteert de gebruikersnaam of het wachtwoord niet.
