@@ -6,6 +6,11 @@
 //! scratch. A change (flag, move, item) that finds no connection is handed back as
 //! [`Event::Deferred`] for the offline queue, and the thread tries the server again on its
 //! own, at growing intervals, until it is back.
+//!
+//! A connection that worked and then went away (the computer slept, the network changed, the
+//! server was slow once) is not a setting to fix: the thread waits a moment and tries again,
+//! and if the server is still away the account shows as offline, quietly, while the thread
+//! keeps trying. Only a connection that never worked is reported as a problem with its reason.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -29,6 +34,40 @@ use crate::{Event, Job};
 const FIRST_RETRY: Duration = Duration::from_secs(15);
 /// Longest wait between two tries.
 const MAX_RETRY: Duration = Duration::from_secs(5 * 60);
+/// How long to wait before connecting once more when a connection that worked is gone: long
+/// enough for a network that is waking up with the computer.
+const RECONNECT_PAUSE: Duration = Duration::from_secs(3);
+
+/// Why connecting failed, as a sentence for the person.
+enum NoConnection {
+    /// The server could not be reached or did not answer, which may pass on its own.
+    Unreachable(String),
+    /// Anything else: a refused password, a missing helper program.
+    Other(String),
+}
+
+impl NoConnection {
+    fn what(self) -> String {
+        match self {
+            NoConnection::Unreachable(what) | NoConnection::Other(what) => what,
+        }
+    }
+}
+
+impl From<MailboxError> for NoConnection {
+    fn from(e: MailboxError) -> Self {
+        match e {
+            MailboxError::Connect { .. } => NoConnection::Unreachable(describe(&e)),
+            e => NoConnection::Other(describe(&e)),
+        }
+    }
+}
+
+impl From<String> for NoConnection {
+    fn from(what: String) -> Self {
+        NoConnection::Other(what)
+    }
+}
 
 pub struct Worker {
     events: Sender<Event>,
@@ -210,6 +249,19 @@ fn no_connection(account_id: &str, job: &Job, what: String) -> Event {
     if job.is_change() { Event::Deferred { account_id: account_id.to_string(), job: Box::new(job.clone()) } } else { failure(account_id, job, what) }
 }
 
+/// What a job comes to when the connection that worked is gone and did not come back just now.
+/// The account goes offline without a message and the thread keeps trying; a change waits in
+/// the offline queue, and what the person asked for directly (sending, a search) says so.
+fn lost(account_id: &str, job: &Job) -> Event {
+    match job {
+        _ if job.is_change() => Event::Deferred { account_id: account_id.to_string(), job: Box::new(job.clone()) },
+        Job::Send { .. } | Job::Search { .. } | Job::IndexHeaders { .. } | Job::IndexTexts { .. } => {
+            failure(account_id, job, merel_i18n::tr("conn-lost"))
+        }
+        _ => Event::Offline { account_id: account_id.to_string(), loading: job.loading_key() },
+    }
+}
+
 /// After a connection: says why the calendar and address book stayed away, when they did.
 fn report_items_error(c: &dyn Mailbox, account_id: &str, events: &Sender<Event>) {
     if let Some(e) = c.items_error() {
@@ -237,6 +289,9 @@ fn serve(
     let mut client: Option<Box<dyn Mailbox>> = None;
     // Set after a failed connection: how long to wait for a job before trying the server again.
     let mut retry: Option<Duration> = None;
+    // Whether the server answered since the thread started: after that, a failed connection
+    // is the network or the server being away for a while, not a setting that is wrong.
+    let mut connected_once = false;
     loop {
         let job = match retry {
             None => match jobs.recv() {
@@ -258,6 +313,7 @@ fn serve(
                                 report_items_error(c.as_ref(), &account.id, &events);
                                 client = Some(c);
                                 retry = None;
+                                connected_once = true;
                             }
                             Err(e) => {
                                 log::warn!("{}: {e} (reconnect)", account.id);
@@ -291,16 +347,29 @@ fn serve(
         }
         // Connect lazily, and once more after a failure, so a dropped connection heals itself.
         let mut attempts = 0;
+        let mut paused = false;
         loop {
             attempts += 1;
             if client.is_none() {
                 match connect(&account, &server, &mut credentials, signal_dir.as_deref()) {
-                    Ok(c) => client = Some(c),
-                    Err(what) => {
+                    Ok(c) => {
+                        client = Some(c);
+                        connected_once = true;
+                    }
+                    Err(e) => {
                         // A refused login may be a stale access token: fetch a new one next time.
                         credentials.invalidate();
+                        let passing = connected_once && matches!(e, NoConnection::Unreachable(_));
+                        if passing && !paused {
+                            // Just woken up, or a new network: give it a moment, then once more.
+                            log::info!("{}: {} (trying again)", account.id, e.what());
+                            paused = true;
+                            thread::sleep(RECONNECT_PAUSE);
+                            continue;
+                        }
                         retry = longer(retry);
-                        let _ = events.send(no_connection(&account.id, &job, what));
+                        let ev = if passing { lost(&account.id, &job) } else { no_connection(&account.id, &job, e.what()) };
+                        let _ = events.send(ev);
                         break;
                     }
                 }
@@ -331,6 +400,10 @@ fn serve(
                     client = None;
                     if attempts >= 2 {
                         let ev = match e {
+                            MailboxError::Connect { .. } if connected_once => {
+                                retry = longer(retry);
+                                lost(&account.id, &job)
+                            }
                             MailboxError::Connect { .. } => no_connection(&account.id, &job, describe(&e)),
                             _ => job_failure(&account, &job, &e),
                         };
@@ -362,28 +435,28 @@ fn connect(
     server: &Server,
     credentials: &mut Credentials,
     signal_dir: Option<&std::path::Path>,
-) -> Result<Box<dyn Mailbox>, String> {
+) -> Result<Box<dyn Mailbox>, NoConnection> {
     let credential = credentials.incoming()?;
     Ok(match account.protocol {
         // The key of the store is the account's "password".
         Protocol::Signal => {
             let (Some(dir), merel_mailbox::Credential::Password(key)) = (signal_dir, &credential) else {
-                return Err(merel_i18n::tr("signal-stopped"));
+                return Err(merel_i18n::tr("signal-stopped").into());
             };
             let helper = merel_signal_link::helper().ok_or_else(|| merel_i18n::tr("signal-no-program"))?;
-            Box::new(merel_signal_link::SignalMailbox::connect(&helper, dir, key, &account.address).map_err(|e| describe(&e))?)
+            Box::new(merel_signal_link::SignalMailbox::connect(&helper, dir, key, &account.address)?)
         }
-        Protocol::Exchange => Box::new(EwsClient::connect(server, &account.username, &credential).map_err(|e| describe(&e))?),
-        Protocol::Gmail => Box::new(GoogleMailbox::connect(server, &account.username, &credential).map_err(|e| describe(&e))?),
+        Protocol::Exchange => Box::new(EwsClient::connect(server, &account.username, &credential)?),
+        Protocol::Gmail => Box::new(GoogleMailbox::connect(server, &account.username, &credential)?),
         // A Microsoft 365 account signed in for Graph; one from before that still speaks IMAP.
-        Protocol::Microsoft365 if uses_graph(account) => Box::new(GraphClient::connect(server, &credential).map_err(|e| describe(&e))?),
+        Protocol::Microsoft365 if uses_graph(account) => Box::new(GraphClient::connect(server, &credential)?),
         // An IMAP account with a CalDAV/CardDAV server named next to it.
         Protocol::ImapSmtp if account.dav.is_some() => {
             let dav = account.dav.as_ref().ok_or_else(|| "no DAV server".to_string())?;
-            Box::new(DavMailbox::connect(server, &account.username, &credential, dav).map_err(|e| describe(&e))?)
+            Box::new(DavMailbox::connect(server, &account.username, &credential, dav)?)
         }
         Protocol::ImapSmtp | Protocol::Microsoft365 => {
-            Box::new(ImapClient::connect(server, &account.username, &credential).map_err(MailboxError::from).map_err(|e| describe(&e))?)
+            Box::new(ImapClient::connect(server, &account.username, &credential).map_err(MailboxError::from)?)
         }
     })
 }
@@ -611,6 +684,34 @@ mod tests {
         match rx.recv_timeout(wait).expect("an event") {
             Event::Failed { account_id, what } => assert!(account_id == "a1" && what.contains("127.0.0.1"), "{what}"),
             other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_connection_that_worked_and_went_away_is_offline_not_a_setting() {
+        // Only a server that cannot be reached may come back on its own; a refused password
+        // is said, also after the account worked.
+        let away = MailboxError::Connect { host: "redbull.mxrouting.net".into(), reason: "de server reageert niet".into() };
+        assert!(matches!(NoConnection::from(away), NoConnection::Unreachable(_)));
+        assert!(matches!(NoConnection::from(MailboxError::Login), NoConnection::Other(_)));
+        assert!(matches!(NoConnection::from("geen sleutel".to_string()), NoConnection::Other(_)));
+
+        let headers =
+            Job::Headers { account_id: "a1".into(), folder_id: "a1/INBOX".into(), path: "INBOX".into(), offset: 0, limit: crate::HEADER_LIMIT };
+        match lost("a1", &headers) {
+            Event::Offline { account_id, loading } => assert_eq!((account_id.as_str(), loading.as_deref()), ("a1", Some("a1/INBOX"))),
+            other => panic!("expected the account to go offline quietly, got {other:?}"),
+        }
+        assert!(matches!(lost("a1", &Job::Connect { account_id: "a1".into() }), Event::Offline { loading: None, .. }));
+        let flag = Job::Flag { account_id: "a1".into(), path: "INBOX".into(), id: "7".into(), flag: Flag::Seen, on: true };
+        assert!(matches!(lost("a1", &flag), Event::Deferred { .. }), "a change waits for the connection");
+        // A search the person started says why nothing came, without blaming the settings.
+        let search = Job::Search { account_id: "a1".into(), folder_id: "a1/INBOX".into(), path: "INBOX".into(), query: "offerte".into() };
+        match lost("a1", &search) {
+            Event::Found { result: Err(what), .. } => {
+                assert!(what.contains("vanzelf opnieuw") && !what.contains("STARTTLS"), "{what}")
+            }
+            other => panic!("expected the search to say there is no connection, got {other:?}"),
         }
     }
 

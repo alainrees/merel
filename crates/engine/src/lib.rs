@@ -312,6 +312,10 @@ pub enum Event {
     },
     /// The account could not connect; `what` is a sentence for the person.
     Failed { account_id: String, what: String },
+    /// The connection that worked is gone for now (sleep, another network); the worker keeps
+    /// trying on its own and nothing is wrong with the settings. `loading` is what the session
+    /// was waiting for.
+    Offline { account_id: String, loading: Option<String> },
     /// One job went wrong while the account itself works: it stays connected and the person
     /// is told once. `loading` is what the session was waiting for (a folder or message id).
     JobFailed { account_id: String, loading: Option<String>, what: String },
@@ -716,6 +720,7 @@ impl Session {
             | Event::Synced { account_id, .. }
             | Event::ItemSaved { account_id, .. }
             | Event::Failed { account_id, .. }
+            | Event::Offline { account_id, .. }
             | Event::JobFailed { account_id, .. }
             | Event::Gone { account_id, .. }
             | Event::ItemsFailed { account_id, .. }
@@ -1136,6 +1141,13 @@ impl Session {
             Event::Failed { account_id, what } => {
                 self.loading.clear();
                 self.status.insert(account_id, AccountStatus::Error(what));
+            }
+            Event::Offline { account_id, loading } => {
+                if let Some(key) = loading {
+                    self.loading.remove(&key);
+                }
+                self.loading.remove(&folders_key(&account_id));
+                self.status.insert(account_id, AccountStatus::Offline);
             }
             Event::ItemsFailed { account_id, what } => {
                 self.item_errors.insert(account_id, what);
