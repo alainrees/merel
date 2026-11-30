@@ -2677,7 +2677,16 @@ fn message_list(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
                     } else if app.engine.session.can_load_older(&folder) {
                         ui.add_space(10.0);
                         ui.vertical_centered(|ui| {
-                            if ui.button(tr("list-load-older")).on_hover_text(tr("list-load-older-hint")).clicked() {
+                            let load = helder::secondary(ui, t, |ui| {
+                                ui.add(
+                                    egui::Button::image_and_text(
+                                        helder::Icon::Download.image(helder::ICON, t.text),
+                                        RichText::new(tr("list-load-older")).size(13.0).color(t.text),
+                                    )
+                                    .min_size(egui::vec2(0.0, 32.0)),
+                                )
+                            });
+                            if load.on_hover_text(tr("list-load-older-hint")).clicked() {
                                 older = true;
                             }
                         });
