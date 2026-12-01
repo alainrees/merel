@@ -63,9 +63,12 @@ pub struct State {
     pub error: Option<String>,
     /// The message on its way, by outbox id.
     pub sending: Option<u64>,
-    /// The message the open chat is held at while one reads back, so that text coming in
-    /// above it does not move what is on screen.
+    /// The message the open chat is held at, so that what comes in or loads above or below it
+    /// does not move what is on screen. None: the chat goes to its newest message, as when it
+    /// is opened.
     pub anchor: Option<Anchor>,
+    /// The newest message of the open chat that was in sight, to count what came in below it.
+    pub seen: Option<String>,
     /// The invitation link on show, with its account.
     pub invite: Option<(String, String)>,
     /// When the link was last copied (egui time), to say so for a moment.
@@ -83,28 +86,86 @@ pub struct State {
 }
 
 /// The window for a new chat: the Signal contacts to pick from, as Signal's pencil shows them.
+/// Which edge of a message the chat holds still: its top while one reads back, its bottom
+/// at the newest message, so that a message still loading grows into sight from below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Bottom,
+}
+
 /// Where a message stood in the visible part of a chat, and where the visible part stood.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
     pub chat: String,
     pub message: String,
-    /// From the top of the visible part to the top of the message.
+    pub edge: Edge,
+    /// From the top of the visible part to the held edge of the message.
     pub from_top: f32,
-    /// The top of the visible part in the chat, as it should be on the next frame.
+    /// The top of the visible part in the chat, as it was put on the last frame.
     pub view_top: f32,
 }
 
-impl Anchor {
-    /// How far the visible part has to move for the message to stay put, when the message
-    /// now begins `top` into the chat and the visible part at `view_top`: only when the
-    /// visible part stood still and the message moved, because text above it came in.
-    pub fn correction(&self, chat: &str, message: &str, top: f32, view_top: f32) -> Option<f32> {
-        if self.chat != chat || self.message != message || (self.view_top - view_top).abs() > 0.5 {
-            return None;
-        }
-        let moved = top - view_top - self.from_top;
-        (moved.abs() > 0.5).then_some(moved)
+/// Where a message of the open chat was laid out this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub id: String,
+    pub top: f32,
+    pub bottom: f32,
+    pub mine: bool,
+}
+
+/// The chat as laid out this frame: its messages, the visible part and how long it all is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub top: f32,
+    pub height: f32,
+    pub content: f32,
+}
+
+impl View {
+    fn end(&self) -> f32 {
+        (self.content - self.height).max(0.0)
     }
+}
+
+/// Where the visible part of a chat goes, and what it holds on to there. Nothing moves by
+/// itself: opened (no anchor, or one of another chat) the chat shows its newest message; after
+/// that the message one looks at stays where it is while messages load, grow or come in, above
+/// and below. Only what one sends oneself is followed to the end. One scrolls oneself: the chat
+/// holds on to what is in sight then.
+pub fn place(anchor: Option<&Anchor>, chat: &str, placed: &[Placed], view: View) -> (f32, Option<Anchor>) {
+    let end = view.end();
+    let at = |edge: Edge, i: usize, top: f32| {
+        let p = &placed[i];
+        let y = if edge == Edge::Top { p.top } else { p.bottom };
+        Anchor { chat: chat.to_string(), message: p.id.clone(), edge, from_top: y - top, view_top: top }
+    };
+    let newest = |top: f32| (top, placed.len().checked_sub(1).map(|i| at(Edge::Bottom, i, top)));
+    let Some(held) = anchor.filter(|a| a.chat == chat) else { return newest(end) };
+    let found = placed.iter().position(|p| p.id == held.message);
+    let scrolled = (held.view_top - view.top).abs() > 0.5;
+    let (Some(i), false) = (found, scrolled) else {
+        // One scrolled, or the message held is gone: hold on to what is in sight now.
+        if view.top >= end - 4.0 {
+            return newest(view.top);
+        }
+        let first = placed.iter().position(|p| p.bottom > view.top);
+        return (view.top, first.map(|i| at(Edge::Top, i, view.top)));
+    };
+    if held.edge == Edge::Bottom && placed[i + 1..].iter().all(|p| p.mine) && i + 1 < placed.len() {
+        // At the newest message, and what came in below is one's own: follow it.
+        return newest(end);
+    }
+    let y = if held.edge == Edge::Top { placed[i].top } else { placed[i].bottom };
+    let top = (y - held.from_top).clamp(0.0, end);
+    (top, Some(at(held.edge, i, top)))
+}
+
+/// How many messages of others came in below the newest one seen.
+pub fn unseen(placed: &[Placed], seen: Option<&str>) -> usize {
+    let from = seen.and_then(|s| placed.iter().position(|p| p.id == s)).map_or(placed.len(), |i| i + 1);
+    placed[from..].iter().filter(|p| !p.mine).count()
 }
 
 #[derive(Default)]
@@ -192,6 +253,9 @@ impl MailApp {
         self.stop_editing();
         self.chat.files.clear();
         self.chat.selected = Some(id.to_string());
+        // Opened, a chat shows its newest message.
+        self.chat.anchor = None;
+        self.chat.seen = None;
         self.chat.new = None;
         self.chat.error = None;
         if self.chat.fresh.as_ref().is_some_and(|c| c.id != id) {
@@ -259,6 +323,8 @@ impl MailApp {
         match self.engine.send_or_invite(&chat.account_id, draft) {
             Ok(id) => {
                 self.chat.sending = id;
+                // What one sends oneself is followed to the end.
+                self.chat.anchor = None;
                 self.chat.input.clear();
                 self.chat.replying = None;
                 self.chat.files.clear();
@@ -295,6 +361,8 @@ impl MailApp {
         match self.engine.send_or_invite(&chat.account_id, draft) {
             Ok(id) => {
                 self.chat.sending = id;
+                // What one sends oneself is followed to the end.
+                self.chat.anchor = None;
                 self.chat.replying = None;
                 self.chat.error = None;
             }
@@ -656,59 +724,50 @@ fn conversation(app: &mut MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat) {
             let mut listen = None;
             let mut edit = None;
             let mut delete = None;
-            let held = app.chat.anchor.clone();
-            // Each chat its own place; a chat opened anew starts at its newest message.
-            let out = egui::ScrollArea::vertical().id_salt(("chat-messages", &chat.id)).auto_shrink(false).stick_to_bottom(true).show_viewport(
-                ui,
-                |ui, view| {
-                    let origin = ui.max_rect().top();
-                    // The first message in sight, to hold the chat at, and how far to move to hold it.
-                    let mut first: Option<(String, f32)> = None;
-                    let mut correction = None;
-                    let mut day = None;
-                    let mut previous: Option<String> = None;
-                    for id in &chat.messages {
-                        let Some(m) = app.engine.session.message(id) else { continue };
-                        let date = to_local(m.date).date();
-                        if day != Some(date) {
-                            day = Some(date);
-                            previous = None;
-                            day_line(ui, t, &day_label(date));
-                        }
-                        let from = m.from.email().to_lowercase();
-                        let first_of_run = previous.as_deref() != Some(from.as_str());
-                        previous = Some(from);
-                        let top = ui.cursor().top() - origin;
-                        let clicked = bubble(app, ui, t, chat, id, first_of_run);
-                        if first.is_none() && ui.cursor().top() - origin > view.top() {
-                            first = Some((id.clone(), top));
-                        }
-                        if let Some(d) = held.as_ref().and_then(|a| a.correction(&chat.id, id, top, view.top())) {
-                            correction = Some((id.clone(), top, d));
-                        }
-                        match clicked {
-                            Some(Clicked::React(emoji)) => react = Some((id.clone(), emoji)),
-                            Some(Clicked::Reply) => reply = Some(id.clone()),
-                            Some(Clicked::Picture(n)) => picture = Some((id.clone(), n)),
-                            Some(Clicked::Save(n)) => save = Some((id.clone(), n)),
-                            Some(Clicked::Voice(n, ask)) => listen = Some((id.clone(), n, ask)),
-                            Some(Clicked::Edit) => edit = Some(id.clone()),
-                            Some(Clicked::Delete) => delete = Some(id.clone()),
-                            None => {}
-                        }
+            // Each chat its own place; where it goes is up to `place`, not to egui's sticking to
+            // the end, which moves the chat a frame late each time something loads.
+            let out = egui::ScrollArea::vertical().id_salt(("chat-messages", &chat.id)).auto_shrink(false).show_viewport(ui, |ui, view| {
+                let origin = ui.max_rect().top();
+                let mut placed = Vec::with_capacity(chat.messages.len());
+                let mut day = None;
+                let mut previous: Option<String> = None;
+                for id in &chat.messages {
+                    let Some(m) = app.engine.session.message(id) else { continue };
+                    let date = to_local(m.date).date();
+                    if day != Some(date) {
+                        day = Some(date);
+                        previous = None;
+                        day_line(ui, t, &day_label(date));
                     }
-                    let waiting = waiting_in(app, chat);
-                    if !waiting.is_empty() {
-                        if day != Some(Local::now().date_naive()) {
-                            day_line(ui, t, &tr("chat-today"));
-                        }
-                        for w in waiting {
-                            waiting_bubble(ui, t, chat, w);
-                        }
+                    let from = m.from.email().to_lowercase();
+                    let first_of_run = previous.as_deref() != Some(from.as_str());
+                    previous = Some(from);
+                    let top = ui.cursor().top() - origin;
+                    let clicked = bubble(app, ui, t, chat, id, first_of_run);
+                    let mine = app.engine.session.chat_is_mine(id);
+                    placed.push(Placed { id: id.clone(), top, bottom: ui.cursor().top() - origin, mine });
+                    match clicked {
+                        Some(Clicked::React(emoji)) => react = Some((id.clone(), emoji)),
+                        Some(Clicked::Reply) => reply = Some(id.clone()),
+                        Some(Clicked::Picture(n)) => picture = Some((id.clone(), n)),
+                        Some(Clicked::Save(n)) => save = Some((id.clone(), n)),
+                        Some(Clicked::Voice(n, ask)) => listen = Some((id.clone(), n, ask)),
+                        Some(Clicked::Edit) => edit = Some(id.clone()),
+                        Some(Clicked::Delete) => delete = Some(id.clone()),
+                        None => {}
                     }
-                    (first, correction, view.top())
-                },
-            );
+                }
+                let waiting = waiting_in(app, chat);
+                if !waiting.is_empty() {
+                    if day != Some(Local::now().date_naive()) {
+                        day_line(ui, t, &tr("chat-today"));
+                    }
+                    for w in waiting {
+                        waiting_bubble(ui, t, chat, w);
+                    }
+                }
+                (placed, view.top())
+            });
             hold_in_place(app, ui, t, chat, out);
             let file = |app: &MailApp, (id, n): &(String, usize)| app.engine.session.bodies.get(id).and_then(|b| b.attachments.get(*n).cloned());
             if let Some(a) = picture.as_ref().and_then(|p| file(app, p)) {
@@ -746,38 +805,40 @@ fn conversation(app: &mut MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat) {
     });
 }
 
-/// What the messages of a chat showed: the first message in sight and where it begins, the
-/// message to hold with where it begins and how far it moved, and the top of what is in sight.
-type InSight = (Option<(String, f32)>, Option<(String, f32, f32)>, f32);
+/// What the messages of a chat showed: where each was laid out, and the top of what is in sight.
+type InSight = (Vec<Placed>, f32);
 
-/// Keeps the message one reads where it is while text above it comes in, and offers an
-/// arrow down to the newest message while one reads back, as Signal does.
+/// Keeps the message one looks at where it is while messages load or come in, and offers an
+/// arrow down to the newest message, with how many came in below, as Signal does.
 fn hold_in_place(app: &mut MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat, out: egui::scroll_area::ScrollAreaOutput<InSight>) {
-    let (first, correction, view_top) = out.inner;
-    let height = out.inner_rect.height();
-    let end = (out.content_size.y - height).max(0.0);
-    let at_end = view_top >= end - 4.0;
+    let (placed, view_top) = out.inner;
+    let view = View { top: view_top, height: out.inner_rect.height(), content: out.content_size.y };
+    let (top, anchor) = place(app.chat.anchor.as_ref(), &chat.id, &placed, view);
+    let fresh = app.chat.anchor.as_ref().is_none_or(|a| a.chat != chat.id);
+    app.chat.anchor = anchor;
     let mut state = out.state;
-    if at_end {
-        // At the newest message the chat follows what comes in; nothing to hold.
-        app.chat.anchor = None;
-    } else if let Some((message, top, d)) = correction {
-        let held = app.chat.anchor.take();
-        state.offset.y = (view_top + d).max(0.0);
+    if (top - view_top).abs() > 0.5 {
+        state.offset.y = top;
         state.store(ui.ctx(), out.id);
+        // Laid out at the old place: draw it again at the new one before anyone sees it.
+        ui.ctx().request_discard("the chat holds its place");
         ui.ctx().request_repaint();
-        app.chat.anchor =
-            Some(Anchor { chat: chat.id.clone(), message, from_top: held.map_or(top - view_top - d, |a| a.from_top), view_top: state.offset.y });
-        return;
-    } else {
-        app.chat.anchor = first.map(|(message, top)| Anchor { chat: chat.id.clone(), message, from_top: top - view_top, view_top });
     }
-    if at_end {
+    // The newest message in sight, to count what comes in below it.
+    let bottom = top + view.height;
+    let in_sight = placed.iter().rposition(|p| p.top < bottom - 1.0);
+    let before = if fresh { None } else { app.chat.seen.as_deref().and_then(|s| placed.iter().position(|p| p.id == s)) };
+    if let Some(i) = in_sight.max(before).or(fresh.then(|| placed.len().checked_sub(1)).flatten()) {
+        app.chat.seen = Some(placed[i].id.clone());
+    }
+    let end = view.end();
+    if top >= end - 4.0 {
         return;
     }
     let size = vec2(36.0, 36.0);
     let at = out.inner_rect.right_bottom() - vec2(size.x + 16.0, size.y + 12.0);
-    let label = tr("chat-to-newest");
+    let count = unseen(&placed, app.chat.seen.as_deref());
+    let label = if count == 0 { tr("chat-to-newest") } else { tr_args("chat-to-newest-count", &[("count", count.into())]) };
     let r = ui
         .put(
             egui::Rect::from_min_size(at, size),
@@ -788,6 +849,9 @@ fn hold_in_place(app: &mut MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat, out: e
         )
         .on_hover_text(&label);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    if count > 0 {
+        helder::count_badge(ui, t, r.rect.center_top() + vec2(0.0, -2.0), u32::try_from(count).unwrap_or(u32::MAX));
+    }
     if r.clicked() {
         state.offset.y = end;
         state.store(ui.ctx(), out.id);
@@ -1919,15 +1983,67 @@ pub fn ribbon(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
 mod tests {
     use super::*;
 
+    fn laid(items: &[(&str, f32, bool)]) -> Vec<Placed> {
+        let mut y = 0.0;
+        items
+            .iter()
+            .map(|(id, h, mine)| {
+                let p = Placed { id: (*id).into(), top: y, bottom: y + h, mine: *mine };
+                y += h;
+                p
+            })
+            .collect()
+    }
+
+    fn view(top: f32, placed: &[Placed]) -> View {
+        View { top, height: 300.0, content: placed.last().map_or(0.0, |p| p.bottom) }
+    }
+
     #[test]
-    fn a_message_read_back_stays_put_when_text_comes_in_above_it() {
-        let held = Anchor { chat: "c".into(), message: "m".into(), from_top: 40.0, view_top: 1000.0 };
-        // Text above grew by 60: the chat moves along, so the message stays where it was.
-        assert_eq!(held.correction("c", "m", 1100.0, 1000.0), Some(60.0));
-        assert_eq!(held.correction("c", "m", 1040.0, 1000.0), None, "nothing moved");
-        assert_eq!(held.correction("c", "m", 1100.0, 1200.0), None, "one scrolled oneself");
-        assert_eq!(held.correction("c", "x", 1100.0, 1000.0), None, "another message");
-        assert_eq!(held.correction("d", "m", 1100.0, 1000.0), None, "another chat");
+    fn a_chat_opens_at_its_newest_message() {
+        let placed = laid(&[("a", 200.0, false), ("b", 200.0, false), ("c", 200.0, false)]);
+        let (top, held) = place(None, "c1", &placed, view(0.0, &placed));
+        assert_eq!(top, 300.0);
+        let held = held.unwrap();
+        assert_eq!((held.message.as_str(), held.edge, held.from_top), ("c", Edge::Bottom, 300.0));
+        // Another chat's place counts for nothing.
+        let other = Anchor { chat: "c2".into(), ..held };
+        assert_eq!(place(Some(&other), "c1", &placed, view(0.0, &placed)).0, 300.0);
+    }
+
+    #[test]
+    fn a_message_read_back_stays_put_when_messages_load_above_and_come_in_below() {
+        let placed = laid(&[("a", 200.0, false), ("b", 200.0, false), ("c", 200.0, false), ("d", 200.0, false)]);
+        // One scrolled up to 250: b is the first in sight, 50 above the top.
+        let scrolled = Anchor { chat: "c1".into(), message: "d".into(), edge: Edge::Bottom, from_top: 300.0, view_top: 500.0 };
+        let (top, held) = place(Some(&scrolled), "c1", &placed, view(250.0, &placed));
+        assert_eq!(top, 250.0, "one's own scrolling stands");
+        let held = held.unwrap();
+        assert_eq!((held.message.as_str(), held.edge, held.from_top), ("b", Edge::Top, -50.0));
+        // a's text came in and it grew by 120, and a new message came in at the end.
+        let grown = laid(&[("a", 320.0, false), ("b", 200.0, false), ("c", 200.0, false), ("d", 200.0, false), ("e", 80.0, false)]);
+        let (top, again) = place(Some(&held), "c1", &grown, view(250.0, &grown));
+        assert_eq!(top, 370.0, "b stays where it was");
+        assert_eq!(again.unwrap().view_top, 370.0);
+        assert_eq!(place(Some(&held), "c1", &placed, view(250.0, &placed)).0, 250.0, "nothing moved");
+    }
+
+    #[test]
+    fn at_the_newest_message_the_chat_stands_still_for_others_and_follows_what_one_sends() {
+        let placed = laid(&[("a", 200.0, false), ("b", 200.0, false), ("c", 200.0, false)]);
+        let (_, held) = place(None, "c1", &placed, view(0.0, &placed));
+        let held = held.unwrap();
+        // c is still loading and grows by 100: it grows into sight, its bottom stays put.
+        let longer = laid(&[("a", 200.0, false), ("b", 200.0, false), ("c", 300.0, false)]);
+        assert_eq!(place(Some(&held), "c1", &longer, view(300.0, &longer)).0, 400.0);
+        // Someone else's message comes in below: the chat stands still and counts it.
+        let theirs = laid(&[("a", 200.0, false), ("b", 200.0, false), ("c", 200.0, false), ("d", 100.0, false)]);
+        assert_eq!(place(Some(&held), "c1", &theirs, view(300.0, &theirs)).0, 300.0);
+        assert_eq!(unseen(&theirs, Some("c")), 1);
+        // One's own goes to the end.
+        let mine = laid(&[("a", 200.0, false), ("b", 200.0, false), ("c", 200.0, false), ("d", 100.0, true)]);
+        assert_eq!(place(Some(&held), "c1", &mine, view(300.0, &mine)).0, 400.0);
+        assert_eq!(unseen(&mine, Some("c")), 0, "one's own is no news");
     }
 
     #[test]

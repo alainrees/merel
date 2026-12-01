@@ -793,6 +793,10 @@ chat-mine = You: { $text }
 chat-encrypted = End-to-end encrypted
 chat-loading = Fetching message…
 chat-to-newest = To the newest message
+chat-to-newest-count = { $count ->
+    [one] 1 new message, to the newest message
+   *[other] { $count } new messages, to the newest message
+}
 chat-not-sent = Not sent: { $reason }
 chat-input = Type a message
 chat-input-hint = Type a message to { $name }…

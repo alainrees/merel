@@ -4353,6 +4353,47 @@ mod tests {
         h.get_by_label_contains(&merel_i18n::tr("signal-stopped"));
     }
 
+    /// Adds message `n` to Sanne's Signal chat, from her or from oneself.
+    fn chat_message(app: &mut MailApp, n: u32, mine: bool) {
+        let s = &mut app.engine.session;
+        let mut m = s.messages.iter().find(|m| m.id == "a1/INBOX#1").cloned().unwrap();
+        let (me, sanne) = (s.accounts[0].address.clone(), m.from.clone());
+        m.id = format!("a1/INBOX#{n}");
+        m.remote_id = n.to_string();
+        m.date += i64::from(n) * 60;
+        m.message_id = Some(format!("<c{n}@example.org>"));
+        m.flags.seen = true;
+        (m.from, m.to) = if mine { (me, vec![sanne]) } else { (sanne, vec![me]) };
+        s.bodies.insert(m.id.clone(), merel_engine::Body { text: format!("Bericht nummer {n}"), ..Default::default() });
+        s.messages.push(m);
+    }
+
+    #[test]
+    fn a_chat_opens_at_the_newest_and_then_stands_still_with_an_arrow_for_what_comes_in() {
+        let mut h = harness();
+        with_a_signal_chat(h.state_mut());
+        for n in 2..40 {
+            chat_message(h.state_mut(), n, n % 3 == 0);
+        }
+        h.state_mut().module = Module::Chat;
+        h.run();
+        h.get_by_label_contains("Sanne de Vries").click();
+        h.run();
+        let newest = merel_i18n::tr("chat-to-newest");
+        assert!(h.query_by_label(&newest).is_none(), "opened at the newest message");
+        // Sanne writes: the chat stands still and says one came in below.
+        chat_message(h.state_mut(), 40, false);
+        h.run();
+        let one = merel_i18n::tr_args("chat-to-newest-count", &[("count", 1.into())]);
+        h.get_by_label(&one).click();
+        h.run();
+        assert!(h.query_by_label(&one).is_none() && h.query_by_label(&newest).is_none(), "at the newest message again");
+        // What one sends oneself is followed to the end.
+        chat_message(h.state_mut(), 41, true);
+        h.run();
+        assert!(h.query_by_label(&newest).is_none());
+    }
+
     #[test]
     fn a_web_link_and_the_smiley_by_a_signal_message_take_their_clicks() {
         let mut h = harness();
