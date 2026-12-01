@@ -169,6 +169,17 @@ impl Tokens {
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, self.text_dim);
         visuals.widgets.active.bg_stroke = Stroke::new(1.0, self.text);
         visuals.widgets.open.bg_stroke = Stroke::new(1.0, self.control_border);
+        // A plain egui button looks like the Helder style's secondary button, not egui's grey
+        // block: the card's face, rounded corners, the soft hover fill. Menus clear the face
+        // and the border themselves, so their items stay flat.
+        visuals.widgets.inactive.weak_bg_fill = self.card;
+        visuals.widgets.hovered.weak_bg_fill = self.hover;
+        visuals.widgets.active.weak_bg_fill = self.checked;
+        visuals.widgets.open.weak_bg_fill = self.hover;
+        for w in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.open] {
+            w.corner_radius = egui::CornerRadius::same(crate::helder::CONTROL_RADIUS);
+            w.expansion = 0.0;
+        }
     }
 }
 
@@ -180,7 +191,11 @@ pub const DISABLED_ALPHA: f32 = 0.72;
 /// light and dark is made separately with `set_theme`.
 pub fn install(ctx: &egui::Context) {
     for (theme, tokens) in [(egui::Theme::Light, Tokens::light()), (egui::Theme::Dark, Tokens::dark())] {
-        ctx.style_mut_of(theme, |style| tokens.style(&mut style.visuals));
+        ctx.style_mut_of(theme, |style| {
+            tokens.style(&mut style.visuals);
+            // Room around a plain button's label, so its rounded face does not hug the text.
+            style.spacing.button_padding = egui::vec2(10.0, 4.0);
+        });
     }
 }
 
