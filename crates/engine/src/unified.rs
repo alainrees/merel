@@ -215,6 +215,28 @@ mod tests {
     }
 
     #[test]
+    fn while_signal_still_passes_on_its_chats_a_listing_keeps_what_was_shown() {
+        let mut s = Session::with_accounts(vec![account("a")]);
+        s.accounts[0].protocol = merel_model::Protocol::Signal;
+        s.accounts[0].address = merel_model::Address::new(None, "catching-up@signal.invalid").unwrap();
+        s.apply(Event::Connected { account_id: "a".into(), folders: vec![remote("INBOX", FolderKind::Inbox)], syncs_items: false });
+        let ids = |s: &Session| {
+            let mut ids: Vec<String> = s.messages.iter().map(|m| m.id.clone()).collect();
+            ids.sort_unstable();
+            ids
+        };
+        s.apply(Event::Headers { folder_id: "a/INBOX".into(), headers: vec![header(1), header(2)], offset: 0, limit: 200 });
+        // Merel started again: the program passed on only part of what it keeps.
+        merel_signal_link::set_catching_up("catching-up@signal.invalid", true);
+        s.apply(Event::Headers { folder_id: "a/INBOX".into(), headers: vec![header(2), header(3)], offset: 0, limit: 200 });
+        assert_eq!(ids(&s), ["a/INBOX#1", "a/INBOX#2", "a/INBOX#3"], "nothing shown goes while it catches up");
+        // Done: the listing is all there is, and what is gone from it went elsewhere.
+        merel_signal_link::set_catching_up("catching-up@signal.invalid", false);
+        s.apply(Event::Headers { folder_id: "a/INBOX".into(), headers: vec![header(2), header(3)], offset: 0, limit: 200 });
+        assert_eq!(ids(&s), ["a/INBOX#2", "a/INBOX#3"]);
+    }
+
+    #[test]
     fn mail_never_goes_out_from_signal() {
         let mut s = two_accounts();
         s.accounts[0].protocol = merel_model::Protocol::Signal;

@@ -484,6 +484,30 @@ fn lines() -> std::sync::MutexGuard<'static, Option<HashMap<String, Line>>> {
     LINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Whether the program of the Signal account with address `me` passed on all it had, and all
+/// that waited while Merel was closed. Until then a listing holds only part of the chats, so
+/// Merel keeps what it showed. An account without a program running counts as synced.
+pub fn synced(me: &str) -> bool {
+    catching_up(|set| !set.contains(&me.to_lowercase()))
+}
+
+/// Notes whether the program of `me` still passes on what it has.
+pub fn set_catching_up(me: &str, on: bool) {
+    catching_up(|set| {
+        if on {
+            set.insert(me.to_lowercase());
+        } else {
+            set.remove(&me.to_lowercase());
+        }
+    });
+}
+
+static CATCHING_UP: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+
+fn catching_up<T>(f: impl FnOnce(&mut std::collections::HashSet<String>) -> T) -> T {
+    f(CATCHING_UP.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default))
+}
+
 /// Whether the Signal account with address `me` can call from here.
 pub fn can_call(me: &str) -> bool {
     lines().as_ref().and_then(|l| l.get(&me.to_lowercase())).is_some_and(|l| l.calls)
@@ -897,11 +921,13 @@ impl SignalMailbox {
         let messages = Arc::new(Mutex::new(Messages::default()));
         let deadline = Instant::now() + FIRST_SYNC;
         let mut calls = false;
+        let mut synced = false;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match program.said.recv_timeout(left) {
                 Ok(Said::Synced { calls: c }) => {
                     calls = c;
+                    synced = true;
                     break;
                 }
                 Ok(Said::Error { message }) => return Err(unreachable(message)),
@@ -920,6 +946,7 @@ impl SignalMailbox {
         let account = me.email().to_lowercase();
         let stdin = Arc::new(Mutex::new(stdin));
         lines().get_or_insert_with(HashMap::new).insert(account.clone(), Line { stdin: stdin.clone(), messages: messages.clone(), calls });
+        set_catching_up(&account, !synced);
         let stopped = Arc::new(Mutex::new(None));
         let stop = stopped.clone();
         std::thread::Builder::new()
@@ -932,7 +959,14 @@ impl SignalMailbox {
                             UPDATES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((account.clone(), update));
                             continue;
                         }
-                        Said::Synced { calls } | Said::Calls { available: calls } => {
+                        Said::Synced { calls } => {
+                            if let Some(line) = lines().as_mut().and_then(|l| l.get_mut(&account)) {
+                                line.calls = calls;
+                            }
+                            set_catching_up(&account, false);
+                            continue;
+                        }
+                        Said::Calls { available: calls } => {
                             if let Some(line) = lines().as_mut().and_then(|l| l.get_mut(&account)) {
                                 line.calls = calls;
                             }
