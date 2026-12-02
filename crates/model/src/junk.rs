@@ -56,6 +56,20 @@ pub struct JunkLists {
     /// Whether the learning filter (see [`crate::Learned`]) is off; it is on unless turned off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub learning_off: bool,
+    /// Signs of phishing the person said were nothing, each for one sender (see
+    /// [`crate::Warning::trust_key`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_phishing: Vec<NotPhishing>,
+}
+
+/// "Dit is geen phishing": one sign that is not pointed out again in mail from `sender`, as long
+/// as the mail server vouches that the mail really comes from there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotPhishing {
+    /// The sender's address, lower case.
+    pub sender: String,
+    /// What [`crate::Warning::trust_key`] gives for the sign.
+    pub sign: String,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -69,6 +83,23 @@ impl JunkLists {
 
     pub fn is_safe(&self, email: &str) -> bool {
         self.safe.iter().any(|e| entry_covers(e, email))
+    }
+
+    /// Whether the person said `warning` is nothing in mail from `email`.
+    pub fn waved_away(&self, email: &str, warning: &crate::Warning) -> bool {
+        let Some(sign) = warning.trust_key() else { return false };
+        self.not_phishing.iter().any(|n| n.sender.eq_ignore_ascii_case(email.trim()) && n.sign == sign)
+    }
+
+    /// The senders with signs waved away, each once, in the order they were added.
+    pub fn not_phishing_senders(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for n in &self.not_phishing {
+            if !out.contains(&n.sender) {
+                out.push(n.sender.clone());
+            }
+        }
+        out
     }
 }
 
@@ -124,6 +155,7 @@ mod tests {
             safe: vec!["boss@spam.example".into()],
             level: JunkLevel::Standard,
             learning_off: false,
+            not_phishing: Vec::new(),
         };
         assert!(lists.is_blocked("a@spam.example") && lists.is_blocked("boss@spam.example"), "the lists do not know about each other");
         assert!(lists.is_safe("BOSS@spam.example") && !lists.is_safe("a@spam.example"));

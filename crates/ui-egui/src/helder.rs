@@ -140,11 +140,12 @@ pub enum Icon {
     Pause,
     Pin,
     PinOff,
+    Ban,
 }
 
 impl Icon {
     /// Every icon, for the test that each one loads.
-    pub const ALL: [Icon; 110] = [
+    pub const ALL: [Icon; 111] = [
         Icon::Archive,
         Icon::Bell,
         Icon::Calendar,
@@ -255,6 +256,7 @@ impl Icon {
         Icon::Pause,
         Icon::Pin,
         Icon::PinOff,
+        Icon::Ban,
     ];
 
     /// The image's uri and its SVG source.
@@ -371,6 +373,7 @@ impl Icon {
             Icon::MicOff => svg!("mic-off"),
             Icon::Play => svg!("play"),
             Icon::Pause => svg!("pause"),
+            Icon::Ban => svg!("ban"),
             Icon::Pin => svg!("pin"),
             Icon::PinOff => svg!("pin-off"),
             Icon::PhoneOff => svg!("phone-off"),

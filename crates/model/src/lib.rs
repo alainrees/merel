@@ -34,14 +34,14 @@ pub use chat::{
 };
 pub use contact::{Contact, ContactError, MAX_PHOTO, Phone, PhoneKind, Photo, Place, PlaceKind};
 pub use groups::{ContactGroup, ContactGroupError, MAX_GROUP_MEMBERS, MAX_GROUP_NAME, mailbox};
-pub use junk::{JunkLevel, JunkLists, MAX_JUNK_ENTRY, entry_covers, junk_entry};
+pub use junk::{JunkLevel, JunkLists, MAX_JUNK_ENTRY, NotPhishing, entry_covers, junk_entry};
 pub use learn::{JUNK_SCORE, Learned, MIN_TRAINED};
 pub use online::{MAX_LINK as MAX_MEETING_LINK, MeetingLink, Service as MeetingService, find_meeting_link, meeting_link};
 pub use quicksteps::{MAX_QUICK_STEP_NAME, QuickStep, QuickStepError};
 pub use rules::{MAX_RULE_TEXT, Rule, RuleError, RuleField};
 pub use safety::{
     AttachmentRisk, MACRO_EXTENSIONS, RISKY_EXTENSIONS, Warning, attachment_risk, attachment_warnings, authentication_warning, host_of,
-    link_warnings, lookalike, sender_warnings,
+    link_warnings, lookalike, sender_verified, sender_warnings,
 };
 pub use task::{Priority, Repeat, Task, TaskError};
 pub use templates::{MAX_TEMPLATE_NAME, MAX_TEMPLATE_TEXT, Template, TemplateError};
