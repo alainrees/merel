@@ -790,6 +790,10 @@ chat-mine = Jij: { $text }
 chat-encrypted = End-to-end versleuteld
 chat-loading = Bericht wordt opgehaald…
 chat-to-newest = Naar het nieuwste bericht
+chat-to-newest-count = { $count ->
+    [one] 1 nieuw bericht, naar het nieuwste bericht
+   *[other] { $count } nieuwe berichten, naar het nieuwste bericht
+}
 chat-not-sent = Niet verzonden: { $reason }
 chat-input = Typ een bericht
 chat-input-hint = Typ een bericht aan { $name }…
