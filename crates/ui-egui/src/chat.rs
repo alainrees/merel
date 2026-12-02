@@ -1341,7 +1341,9 @@ fn bubble_corner(ui: &mut Ui, t: &Tokens, text_width: f32, date: i64, edited: bo
             Some(merel_model::Delivery::Delivered) => ("✓✓", t.text_dim, tr("chat-delivered")),
             Some(merel_model::Delivery::Read) => ("✓✓", t.accent, tr("chat-read")),
         };
-        add(&mut job, marks, colour);
+        // The two ticks overlap, as in Signal.
+        let format = egui::TextFormat { extra_letter_spacing: -3.5, ..egui::TextFormat::simple(font.clone(), colour) };
+        job.append(marks, 6.0, format);
         words
     });
     let galley = ui.fonts_mut(|f| f.layout_job(job));
