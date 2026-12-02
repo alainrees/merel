@@ -952,13 +952,13 @@ fn bubble(app: &MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat, id: &str, first_o
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), layout, |ui| {
         if first_of_run {
             ui.add_space(4.0);
-            let who = if mine { when(m.date) } else { format!("{} · {}", m.from.display(), when(m.date)) };
-            ui.horizontal(|ui| {
-                if !mine {
+            // One's own messages carry their time in the bubble's corner.
+            if !mine {
+                ui.horizontal(|ui| {
                     ui.add_space(40.0);
-                }
-                ui.label(RichText::new(who).size(12.0).color(t.text_dim));
-            });
+                    ui.label(RichText::new(format!("{} · {}", m.from.display(), when(m.date))).size(12.0).color(t.text_dim));
+                });
+            }
         }
         // The right-click menu takes the whole row. It goes under the buttons, links and files
         // in it, so they still take their own clicks: egui gives a click to the widget drawn
@@ -1032,32 +1032,42 @@ fn bubble(app: &MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat, id: &str, first_o
                     // A quote goes above the text and files under it; without either the text
                     // keeps the bubble narrow.
                     let has_files = preview.is_some() || session.bodies.get(id).is_some_and(|b| !b.attachments.is_empty());
-                    // In the bubble's corner, as Signal shows it.
-                    let ticks = mine && reacts;
-                    let delivery = m.chat.as_ref().and_then(|c| c.delivery);
-                    let corner = |ui: &mut Ui| {
-                        if ticks {
-                            delivery_ticks(ui, t, delivery);
+                    if mine {
+                        // As Signal shows one's own: the text lines up on the left in the bubble,
+                        // and under it, in the bubble's right corner, the time and the ticks.
+                        // The row runs right to left, so the bubble keeps to the right; inside it
+                        // the text runs from the left. It goes where the bubble's left edge was on
+                        // the last pass; when its width came out otherwise, the pass is done again,
+                        // unseen, with the width it has now.
+                        let width_id = egui::Id::new(("chat-bubble-width", id));
+                        let known = ui.data(|d| d.get_temp::<f32>(width_id)).unwrap_or(max).min(max);
+                        let room = ui.available_rect_before_wrap();
+                        let at = egui::Rect::from_min_size(egui::pos2(room.right() - known, room.top()), vec2(max, room.height()));
+                        let laid = ui.scope_builder(egui::UiBuilder::new().max_rect(at).layout(Layout::top_down(Align::Min)), |ui| {
+                            if let Some(q) = quote.filter(|_| !deleted) {
+                                quote_block(ui, t, session, q, mine);
+                            }
+                            let width = ui.scope(|ui| content(ui)).response.rect.width();
+                            let ticks = reacts.then(|| m.chat.as_ref().and_then(|c| c.delivery));
+                            bubble_corner(ui, t, width, m.date, edited && !deleted, ticks);
+                        });
+                        let width = laid.response.rect.width();
+                        if (width - known).abs() > 0.5 {
+                            ui.data_mut(|d| d.insert_temp(width_id, width));
+                            ui.ctx().request_discard("a chat bubble's width");
                         }
-                        if edited && !deleted {
-                            ui.label(RichText::new(tr("chat-edited")).size(12.0).color(t.text_dim));
-                        }
-                    };
-                    if quote.is_some() || has_files {
+                    } else if quote.is_some() || has_files {
                         ui.vertical(|ui| {
                             if let Some(q) = quote.filter(|_| !deleted) {
                                 quote_block(ui, t, session, q, mine);
                             }
                             content(ui);
-                            if ticks || edited {
-                                ui.with_layout(Layout::right_to_left(Align::Min), corner);
+                            if edited && !deleted {
+                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                    ui.label(RichText::new(tr("chat-edited")).size(12.0).color(t.text_dim));
+                                });
                             }
                         });
-                    } else if mine {
-                        // One's own row runs right to left: what comes first ends up after the
-                        // text.
-                        corner(ui);
-                        content(ui);
                     } else {
                         content(ui);
                         if edited && !deleted {
@@ -1311,17 +1321,38 @@ fn add_chat_files(app: &mut MailApp, paths: Vec<std::path::PathBuf>) {
     }
 }
 
-/// In one's own message, as Signal shows it: one tick once sent, two once it arrived,
-/// two in the accent once read; the words on hover.
-fn delivery_ticks(ui: &mut Ui, t: &Tokens, delivery: Option<merel_model::Delivery>) {
-    let (ticks, colour, words) = match delivery {
-        None => ("✓", t.text_dim, tr("chat-sent")),
-        Some(merel_model::Delivery::Delivered) => ("✓✓", t.text_dim, tr("chat-delivered")),
-        Some(merel_model::Delivery::Read) => ("✓✓", t.accent, tr("chat-read")),
+/// Under one's own message, in the bubble's right corner as Signal shows it: "bewerkt" when
+/// it was edited, the time, and in a Signal chat the ticks: one once sent, two once it
+/// arrived, two in the accent once read; the words on hover. The line is as wide as the text
+/// above it, or as its own words when the text is shorter.
+fn bubble_corner(ui: &mut Ui, t: &Tokens, text_width: f32, date: i64, edited: bool, ticks: Option<Option<merel_model::Delivery>>) {
+    let font = egui::FontId::proportional(12.0);
+    let mut job = egui::text::LayoutJob::default();
+    let add = |job: &mut egui::text::LayoutJob, text: &str, colour: egui::Color32| {
+        job.append(text, if job.is_empty() { 0.0 } else { 4.0 }, egui::TextFormat::simple(font.clone(), colour));
     };
-    let r = ui.label(RichText::new(ticks).size(12.0).color(colour));
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words.clone()));
-    r.on_hover_text(words);
+    if edited {
+        add(&mut job, &tr("chat-edited"), t.text_dim);
+    }
+    add(&mut job, &to_local(date).format("%H:%M").to_string(), t.text_dim);
+    let words = ticks.map(|delivery| {
+        let (marks, colour, words) = match delivery {
+            None => ("✓", t.text_dim, tr("chat-sent")),
+            Some(merel_model::Delivery::Delivered) => ("✓✓", t.text_dim, tr("chat-delivered")),
+            Some(merel_model::Delivery::Read) => ("✓✓", t.accent, tr("chat-read")),
+        };
+        add(&mut job, marks, colour);
+        words
+    });
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let size = vec2(text_width.max(galley.size().x), galley.size().y);
+    ui.add_space(2.0);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().galley(egui::pos2(rect.right() - galley.size().x, rect.top()), galley, t.text_dim);
+    if let Some(words) = words {
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words.clone()));
+        r.on_hover_text(words);
+    }
 }
 
 /// "Sanne is aan het typen…" above the line to write in, as Signal shows it.

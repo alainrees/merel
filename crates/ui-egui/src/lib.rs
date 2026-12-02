@@ -4379,6 +4379,31 @@ mod tests {
     }
 
     #[test]
+    fn ones_own_message_reads_from_the_left_with_its_time_and_ticks_under_it() {
+        let mut h = harness();
+        with_a_chat(h.state_mut());
+        let s = &mut h.state_mut().engine.session;
+        s.accounts.iter_mut().filter(|a| a.id == "a1").for_each(|a| a.protocol = merel_model::Protocol::Signal);
+        let me = merel_model::Address::new(Some("Alain Rees"), "alain@voorbeeld.nl").unwrap();
+        s.messages.iter_mut().filter(|m| m.id == "a1/INBOX#1").for_each(|m| {
+            m.to = vec![m.from.clone()];
+            m.from = me.clone();
+            m.chat.as_mut().unwrap().delivery = Some(merel_model::Delivery::Read);
+        });
+        let text = "Een tijd geleden begonnen we de hack abc.\nHEMA\nHornbach";
+        s.bodies.get_mut("a1/INBOX#1").unwrap().text = text.into();
+        h.state_mut().module = Module::Chat;
+        h.state_mut().chat.selected = Some(merel_engine::chat::person_chat_id("a1", "sanne@example.org"));
+        h.run();
+        let words = h.get_by_label(text).rect();
+        let ticks = h.get_by_label("Gelezen").rect();
+        assert!(ticks.top() >= words.bottom(), "the ticks go under the text, not beside it");
+        assert!((ticks.right() - words.right()).abs() < 1.0, "in the bubble's right corner: {ticks:?} {words:?}");
+        // The time is in the bubble, so it is not above it as well.
+        assert!(h.query_all_by_label_contains(":").all(|n| n.rect().top() >= words.top()));
+    }
+
+    #[test]
     fn a_web_link_and_the_smiley_by_a_signal_message_take_their_clicks() {
         let mut h = harness();
         // The emoji sheet is 4092 pixels; every graphics card Merel runs on takes that.
