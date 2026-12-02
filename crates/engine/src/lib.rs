@@ -1030,6 +1030,11 @@ impl Session {
                 let is_inbox = folder.kind == FolderKind::Inbox;
                 // Only Signal says who reacted how; from anyone else that would be made up.
                 let reactions_shown = self.accounts.iter().any(|a| a.id == folder.account_id && signal::is_signal(a));
+                // While Signal's program still passes on what it has, after Merel starts, a
+                // listing holds only part of the chats: what was shown stays until it is done,
+                // or the open chat empties and fills again every few seconds.
+                let catching_up =
+                    self.accounts.iter().any(|a| a.id == folder.account_id && signal::is_signal(a) && !merel_signal_link::synced(a.address.email()));
                 if (headers.len() as u32) < limit.max(1) {
                     self.complete_folders.insert(folder_id.clone());
                 } else if offset == 0 {
@@ -1053,7 +1058,8 @@ impl Session {
                 };
                 let mut changed = Vec::new();
                 if offset == 0 {
-                    self.messages.retain(|m| m.folder_id != folder_id);
+                    let listed: HashSet<String> = headers.iter().map(|h| format!("{folder_id}#{}", h.id)).collect();
+                    self.messages.retain(|m| m.folder_id != folder_id || (catching_up && !listed.contains(&m.id)));
                 }
                 let mut fresh = Vec::new();
                 for h in headers {

@@ -19,6 +19,8 @@ use crate::{MailApp, Tokens};
 
 /// The search box's widget id, so Ctrl+E can put the cursor there.
 pub(crate) const SEARCH_BOX: &str = "chat_search_box";
+/// The room the line saying the other is typing takes, whether or not anyone types.
+const TYPING_HEIGHT: f32 = 20.0;
 /// The line to write in: its widget id.
 pub(crate) const INPUT: &str = "chat-input";
 /// The field for people in a new chat: its widget id.
@@ -100,7 +102,9 @@ pub struct Anchor {
     pub chat: String,
     pub message: String,
     pub edge: Edge,
-    /// From the top of the visible part to the held edge of the message.
+    /// From the top of the visible part to the held edge of the message, for `Edge::Top`; from
+    /// the bottom of the visible part, for `Edge::Bottom`, so that the newest message stays at
+    /// the bottom when the visible part grows or shrinks.
     pub from_top: f32,
     /// The top of the visible part in the chat, as it was put on the last frame.
     pub view_top: f32,
@@ -136,10 +140,12 @@ impl View {
 /// holds on to what is in sight then.
 pub fn place(anchor: Option<&Anchor>, chat: &str, placed: &[Placed], view: View) -> (f32, Option<Anchor>) {
     let end = view.end();
+    // Where the edge held is measured from: the top of the visible part, or its bottom.
+    let base = |edge: Edge, top: f32| if edge == Edge::Top { top } else { top + view.height };
     let at = |edge: Edge, i: usize, top: f32| {
         let p = &placed[i];
         let y = if edge == Edge::Top { p.top } else { p.bottom };
-        Anchor { chat: chat.to_string(), message: p.id.clone(), edge, from_top: y - top, view_top: top }
+        Anchor { chat: chat.to_string(), message: p.id.clone(), edge, from_top: y - base(edge, top), view_top: top }
     };
     let newest = |top: f32| (top, placed.len().checked_sub(1).map(|i| at(Edge::Bottom, i, top)));
     let Some(held) = anchor.filter(|a| a.chat == chat) else { return newest(end) };
@@ -158,7 +164,7 @@ pub fn place(anchor: Option<&Anchor>, chat: &str, placed: &[Placed], view: View)
         return newest(end);
     }
     let y = if held.edge == Edge::Top { placed[i].top } else { placed[i].bottom };
-    let top = (y - held.from_top).clamp(0.0, end);
+    let top = (y - held.from_top - base(held.edge, 0.0)).clamp(0.0, end);
     (top, Some(at(held.edge, i, top)))
 }
 
@@ -1359,9 +1365,12 @@ fn bubble_corner(ui: &mut Ui, t: &Tokens, text_width: f32, date: i64, edited: bo
 
 /// "Sanne is aan het typen…" above the line to write in, as Signal shows it.
 fn typing_line(app: &MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat) {
+    // The line keeps its room when nobody types, so that the chat above it does not move
+    // each time the other starts or stops.
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), TYPING_HEIGHT), Sense::hover());
     if let Some(name) = app.engine.signal_typing(chat) {
-        ui.add_space(2.0);
-        ui.label(RichText::new(tr_args("chat-typing", &[("name", name.as_str().into())])).size(12.5).italics().color(t.text_dim));
+        let text = tr_args("chat-typing", &[("name", name.as_str().into())]);
+        ui.put(rect, egui::Label::new(RichText::new(text).size(12.5).italics().color(t.text_dim)).truncate().halign(Align::Min));
     }
     // It ends by itself after a while, so look again.
     ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
@@ -2038,7 +2047,7 @@ mod tests {
         let (top, held) = place(None, "c1", &placed, view(0.0, &placed));
         assert_eq!(top, 300.0);
         let held = held.unwrap();
-        assert_eq!((held.message.as_str(), held.edge, held.from_top), ("c", Edge::Bottom, 300.0));
+        assert_eq!((held.message.as_str(), held.edge, held.from_top), ("c", Edge::Bottom, 0.0));
         // Another chat's place counts for nothing.
         let other = Anchor { chat: "c2".into(), ..held };
         assert_eq!(place(Some(&other), "c1", &placed, view(0.0, &placed)).0, 300.0);
@@ -2048,7 +2057,7 @@ mod tests {
     fn a_message_read_back_stays_put_when_messages_load_above_and_come_in_below() {
         let placed = laid(&[("a", 200.0, false), ("b", 200.0, false), ("c", 200.0, false), ("d", 200.0, false)]);
         // One scrolled up to 250: b is the first in sight, 50 above the top.
-        let scrolled = Anchor { chat: "c1".into(), message: "d".into(), edge: Edge::Bottom, from_top: 300.0, view_top: 500.0 };
+        let scrolled = Anchor { chat: "c1".into(), message: "d".into(), edge: Edge::Bottom, from_top: 0.0, view_top: 500.0 };
         let (top, held) = place(Some(&scrolled), "c1", &placed, view(250.0, &placed));
         assert_eq!(top, 250.0, "one's own scrolling stands");
         let held = held.unwrap();
@@ -2077,6 +2086,9 @@ mod tests {
         let mine = laid(&[("a", 200.0, false), ("b", 200.0, false), ("c", 200.0, false), ("d", 100.0, true)]);
         assert_eq!(place(Some(&held), "c1", &mine, view(300.0, &mine)).0, 400.0);
         assert_eq!(unseen(&mine, Some("c")), 0, "one's own is no news");
+        // The visible part gets lower, as when a line comes under it: the newest stays at the bottom.
+        let lower = View { height: 280.0, ..view(300.0, &placed) };
+        assert_eq!(place(Some(&held), "c1", &placed, lower).0, 320.0);
     }
 
     #[test]
