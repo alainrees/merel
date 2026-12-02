@@ -84,7 +84,11 @@ gets a warning strip above its text that names them, with "Afzender blokkeren" a
 contact's name (or an address as a name) with another address, a domain one letter or one look-alike letter away
 from a domain you know (your contacts', your own), failed SPF/DKIM/DMARC checks reported by your mail server in the
 `Authentication-Results` headers, a link whose text shows one site while it goes to another, and an attachment that
-runs as a program. The checks run on your computer only and never decide for you. In the Junk folder itself a
+runs as a program. The checks run on your computer only and never decide for you. "Dit is geen phishing" on the strip
+waves away the signs it shows for that sender only (a later link to yet another site is still pointed out), and only
+while your own mail server's topmost `Authentication-Results` header vouches for the sender (DMARC, or an aligned DKIM
+signature); failed checks and attachments that run as a program are always shown. A quiet line then says so, with "Toch
+weer waarschuwen", and the Junk Email window lists those senders. In the Junk folder itself a
 message is shown with its links, attachments and pictures from the internet switched off, as Outlook does; "Geen
 ongewenst" brings it back with everything working. A search box above the
 message list narrows it by subject, sender, recipient or preview text, across every folder of every account

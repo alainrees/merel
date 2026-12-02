@@ -38,6 +38,7 @@ pub mod menubar;
 pub mod message_menu;
 pub mod notice;
 pub mod notifications;
+pub mod phishing;
 pub mod print;
 pub mod quicksteps;
 pub mod receipt;
@@ -69,7 +70,7 @@ use egui::{Align, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke
 use serde_json::{Value, json};
 
 use merel_engine::{AccountStatus, Engine};
-use merel_model::{FolderKind, Warning};
+use merel_model::FolderKind;
 
 pub use backstage::AccountForm;
 pub use compose::{Compose, Kind as ComposeKind};
@@ -2964,7 +2965,7 @@ fn reading_pane(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
     if measured != buttons_width {
         ui.ctx().request_discard("the header buttons changed width");
     }
-    let HeaderActions { reply, sender, mut report } = actions;
+    let HeaderActions { reply, sender, report } = actions;
     if sender {
         app.open_or_add_sender(&m.from);
     }
@@ -2992,33 +2993,30 @@ fn reading_pane(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
         app.remote.reset();
         app.shown_message = Some(message_id.clone());
     }
-    // Signs of phishing go above everything else, with the way to be rid of the sender.
-    let warnings = message_warnings(app, &m, body.as_ref());
-    if !warnings.is_empty() {
-        let mut block = false;
-        egui::Frame::NONE.fill(t.flag.gamma_multiply(0.18)).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(10, 6)).show(
-            ui,
-            |ui| {
-                ui.label(RichText::new(phishing_title()).strong().color(t.text));
-                for w in &warnings {
-                    ui.label(RichText::new(format!("• {}", w.text())).size(12.0).color(t.text));
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tr("phishing-advice")).size(12.0).color(t.text_dim));
-                    block = ui.small_button(tr("block-sender")).on_hover_text(tr("block-sender-hint")).clicked();
-                    report = ui.small_button(tr("report-menu")).on_hover_text(tr("report-hint")).clicked();
-                });
-            },
-        );
-        ui.add_space(8.0);
-        if block {
+    // Signs of phishing go above everything else, with the way to be rid of the sender, or of
+    // the warning when the person knows better.
+    let signs = app.engine.session.phishing_signs(&message_id);
+    match phishing::card(ui, t, &signs, m.from.email()) {
+        Some(phishing::Choice::NotPhishing) => {
+            match app.engine.run("junk.not_phishing", &json!({ "id": message_id })) {
+                Ok(()) => app.notice = Some(Notice::success(crate::i18n::tr_args("not-phishing-done", &[("sender", m.from.email().into())]))),
+                Err(e) => app.notice = Some(Notice::error(e.to_string())),
+            }
+            return;
+        }
+        Some(phishing::Choice::WarnAgain) => {
+            app.run("junk.phishing_again", json!({ "sender": m.from.email() }));
+            return;
+        }
+        Some(phishing::Choice::Block) => {
             app.run("junk.block", json!({ "id": message_id }));
             return;
         }
-        if report {
+        Some(phishing::Choice::Report) => {
             app.report_message(&m);
             return;
         }
+        None => {}
     }
     if let Some(e) = body.as_ref().and_then(|b| b.encrypted.as_ref()) {
         signature::encryption_strip(ui, t, e);
@@ -3375,21 +3373,6 @@ pub(crate) fn junk_notice() -> String {
     tr("junk-notice")
 }
 
-/// What points to phishing in `m`, from its sender (against the contacts and the person's own
-/// addresses) and, once fetched, its body: the server's authentication results, the links and
-/// the attachments.
-fn message_warnings(app: &MailApp, m: &merel_model::MessageHeader, body: Option<&merel_engine::Body>) -> Vec<Warning> {
-    let s = &app.engine.session;
-    let own: Vec<&str> = s.accounts.iter().map(|a| a.address.email()).collect();
-    let mut out = merel_model::sender_warnings(&m.from, &s.contacts, &own);
-    if let Some(b) = body {
-        out.extend(merel_model::authentication_warning(&b.authentication));
-        out.extend(merel_model::link_warnings(&b.rich.as_ref().map(|d| d.links()).unwrap_or_default()));
-        out.extend(merel_model::attachment_warnings(b.attachments.iter().map(|a| a.name.as_str())));
-    }
-    out
-}
-
 /// "12 kB", "3,4 MB".
 pub(crate) fn size_text(bytes: usize) -> String {
     if bytes < 1024 {
@@ -3471,6 +3454,7 @@ fn clip(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use egui_kittest::kittest::Queryable;
+    use merel_model::Warning;
 
     use super::*;
 
@@ -5218,8 +5202,9 @@ mod tests {
             Warning::RiskyAttachment { name: "factuur.pdf.exe".into() },
         ];
         for w in &expected {
-            h.get_by_label(format!("• {}", w.text()).as_str());
+            h.get_by_label(w.text().as_str());
         }
+        assert!(h.query_by_label(&phishing::not_phishing_label()).is_none(), "DMARC failed: the sender cannot be vouched for");
         h.get_by_label("Afzender blokkeren").click();
         h.run();
         let s = &h.state().engine.session;
@@ -5230,6 +5215,54 @@ mod tests {
         h.state_mut().engine.session.selected_message = Some("m1".into());
         h.run();
         assert!(h.query_by_label(&phishing_title()).is_none());
+    }
+
+    #[test]
+    fn not_phishing_leaves_a_quiet_line_that_brings_the_warning_back() {
+        let mut h = harness();
+        let body = merel_engine::Body {
+            rich: Some(merel_html::parse(r#"<p><a href="https://c.gle/x">https://admin.google.com</a></p>"#)),
+            authentication: vec!["mx.example; dkim=pass header.d=example.org; dmarc=pass header.from=example.org".into()],
+            ..Default::default()
+        };
+        h.state_mut().engine.session.bodies.insert("m3".into(), body);
+        h.state_mut().engine.session.selected_message = Some("m3".into());
+        h.run();
+        h.get_by_label(&phishing_title());
+        h.get_by_label(&phishing::not_phishing_label()).click();
+        h.run();
+        assert!(h.query_by_label(&phishing_title()).is_none(), "the warning is gone");
+        assert_eq!(h.state().engine.session.junk.not_phishing.len(), 1);
+        h.get_by_label(&phishing::warn_again_label()).click();
+        h.run();
+        h.get_by_label(&phishing_title());
+        assert!(h.state().engine.session.junk.not_phishing.is_empty());
+    }
+
+    #[test]
+    fn the_buttons_of_the_phishing_warning_never_overlap() {
+        for width in [1280.0, 1000.0] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(vec2(width, 800.0))
+                .build_ui_state(|ui, app: &mut MailApp| app.ui(ui), MailApp::new(Engine::sample()));
+            let body = merel_engine::Body {
+                rich: Some(merel_html::parse(r#"<p><a href="https://c.gle/x">https://admin.google.com</a></p>"#)),
+                authentication: vec!["mx.example; dmarc=pass header.from=example.org".into()],
+                ..Default::default()
+            };
+            h.state_mut().engine.session.bodies.insert("m3".into(), body);
+            h.state_mut().engine.session.selected_message = Some("m3".into());
+            h.run();
+            let rects: Vec<egui::Rect> = [phishing::not_phishing_label(), "Afzender blokkeren".into(), "Melden als phishing of spam".into()]
+                .iter()
+                .map(|l| h.get_by_label(l.as_str()).rect())
+                .collect();
+            for (i, a) in rects.iter().enumerate() {
+                for b in &rects[i + 1..] {
+                    assert!(!a.intersects(*b), "{width}: {a:?} overlaps {b:?}");
+                }
+            }
+        }
     }
 
     #[test]

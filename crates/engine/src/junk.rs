@@ -10,7 +10,7 @@
 
 use serde_json::Value;
 
-use merel_model::{FolderKind, JunkLists, junk_entry};
+use merel_model::{FolderKind, JunkLists, NotPhishing, Warning, junk_entry};
 
 use crate::{CommandError, Job, SAMPLE_ACCOUNT, Session, commands::move_message};
 use merel_model::JunkLevel;
@@ -103,6 +103,91 @@ impl Session {
         let Some(junk) = self.folder_of_kind(&folder.account_id, FolderKind::Junk).map(|f| f.id.clone()) else { return false };
         move_message(self, message_id, &junk).is_ok()
     }
+}
+
+/// The signs of phishing in a message, as the reading pane shows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhishingSigns {
+    /// The signs to point out.
+    pub shown: Vec<Warning>,
+    /// Signs the person said were nothing in mail from this sender, left out of `shown`.
+    pub waved: Vec<Warning>,
+    /// Whether the receiving server vouches that the mail comes from the sender's address.
+    pub verified: bool,
+    /// Whether the person waved signs away for this sender, while this message cannot be
+    /// shown to come from there: the signs are shown again, with a word why.
+    pub unverified_trust: bool,
+}
+
+impl PhishingSigns {
+    /// Whether "Dit is geen phishing" is offered: the sender is vouched for, and at least one
+    /// sign shown is of a kind that can be waved away.
+    pub fn can_wave(&self) -> bool {
+        self.verified && self.shown.iter().any(|w| w.trust_key().is_some())
+    }
+}
+
+impl Session {
+    /// What the reading pane warns about in `message_id`: the sender's name and address (against
+    /// the contacts and your own addresses) and, once fetched, the body's authentication results,
+    /// links and attachments. Signs waved away for this sender are left out only when the mail
+    /// server vouches the mail comes from there; anyone can put a trusted address in "From".
+    pub fn phishing_signs(&self, message_id: &str) -> PhishingSigns {
+        let Some(m) = self.message(message_id) else { return PhishingSigns::default() };
+        let own: Vec<&str> = self.accounts.iter().map(|a| a.address.email()).collect();
+        let mut all = merel_model::sender_warnings(&m.from, &self.contacts, &own);
+        let body = self.bodies.get(message_id);
+        if let Some(b) = body {
+            all.extend(merel_model::authentication_warning(&b.authentication));
+            all.extend(merel_model::link_warnings(&b.rich.as_ref().map(|d| d.links()).unwrap_or_default()));
+            all.extend(merel_model::attachment_warnings(b.attachments.iter().map(|a| a.name.as_str())));
+        }
+        let email = m.from.email();
+        let verified = body.is_some_and(|b| merel_model::sender_verified(&b.authentication, email));
+        let mut signs = PhishingSigns { verified, ..PhishingSigns::default() };
+        for w in all {
+            if verified && self.junk.waved_away(email, &w) {
+                signs.waved.push(w);
+            } else {
+                signs.shown.push(w);
+            }
+        }
+        signs.unverified_trust =
+            !verified && !signs.shown.is_empty() && self.junk.not_phishing.iter().any(|n| n.sender.eq_ignore_ascii_case(email.trim()));
+        signs
+    }
+}
+
+/// `junk.not_phishing { id? }`: "Dit is geen phishing" for the given (else the selected)
+/// message. Each sign it shows that can be waved away is not pointed out again in mail from
+/// this sender; failed server checks and attachments that run code always are. Refused
+/// (`id`) when the mail server does not vouch that the mail comes from the sender.
+pub fn not_phishing(s: &mut Session, params: &Value) -> Result<(), CommandError> {
+    let id = params.get("id").and_then(Value::as_str).map(str::to_string).or_else(|| s.selected_message.clone()).ok_or(CommandError::NoSelection)?;
+    let sender = s.message(&id).ok_or(CommandError::NotFound)?.from.email().trim().to_lowercase();
+    let signs = s.phishing_signs(&id);
+    if !signs.can_wave() {
+        return Err(CommandError::Param("id"));
+    }
+    for sign in signs.shown.iter().filter_map(Warning::trust_key) {
+        let n = NotPhishing { sender: sender.clone(), sign };
+        if !s.junk.not_phishing.contains(&n) {
+            s.junk.not_phishing.push(n);
+        }
+    }
+    s.junk_dirty = true;
+    Ok(())
+}
+
+/// `junk.phishing_again { sender }`: undoes "Dit is geen phishing" for every sign of `sender`.
+pub fn phishing_again(s: &mut Session, params: &Value) -> Result<(), CommandError> {
+    let sender = params.get("sender").and_then(Value::as_str).map(|e| e.trim().to_lowercase()).ok_or(CommandError::Param("sender"))?;
+    let before = s.junk.not_phishing.len();
+    s.junk.not_phishing.retain(|n| n.sender != sender);
+    if s.junk.not_phishing.len() != before {
+        s.junk_dirty = true;
+    }
+    Ok(())
 }
 
 /// Queues the word to the server that `message_id` is junk (or not), for the stores that take
@@ -226,6 +311,59 @@ mod tests {
 
     use super::*;
     use crate::{Event, HEADER_LIMIT};
+
+    /// The body of a message from news@example.org with a link that shows another site, an
+    /// attachment that is a program, and what the mail server said about the sender.
+    fn phishy_body(results: &str) -> merel_mime::Body {
+        let raw = format!(
+            "Authentication-Results: {results}\r\nFrom: news@example.org\r\nContent-Type: text/html\r\n\r\n<p><a href=\"https://c.gle/x\">https://admin.google.com</a></p>"
+        );
+        let mut body = merel_mime::parse_body(raw.as_bytes());
+        body.attachments.push(merel_mime::Attachment {
+            name: "tool.exe".into(),
+            mime: "application/octet-stream".into(),
+            size: 1,
+            bytes: std::sync::Arc::from(&b"x"[..]),
+        });
+        body
+    }
+
+    #[test]
+    fn not_phishing_waves_away_the_signs_of_a_vouched_sender_but_never_the_dangerous_ones() {
+        let mut s = Session::sample();
+        let link = Warning::MisleadingLink { shown: "admin.google.com".into(), host: "c.gle".into() };
+        let exe = Warning::RiskyAttachment { name: "tool.exe".into() };
+
+        s.bodies.insert("m3".into(), phishy_body("mx.example; spf=pass; dmarc=none"));
+        let signs = s.phishing_signs("m3");
+        assert_eq!(signs.shown, [link.clone(), exe.clone()]);
+        assert!(!signs.can_wave(), "the server does not vouch for the sender");
+        assert_eq!(s.run("junk.not_phishing", &json!({ "id": "m3" })), Err(CommandError::Param("id")));
+
+        s.bodies.insert("m3".into(), phishy_body("mx.example; dkim=pass header.d=example.org; dmarc=pass header.from=example.org"));
+        assert!(s.phishing_signs("m3").can_wave());
+        s.run("junk.not_phishing", &json!({ "id": "m3" })).unwrap();
+        assert!(s.take_junk_dirty());
+        assert_eq!(s.junk_data().not_phishing, [NotPhishing { sender: "news@example.org".into(), sign: "link:google.com>c.gle".into() }]);
+        let signs = s.phishing_signs("m3");
+        assert_eq!((signs.shown.as_slice(), signs.waved.as_slice()), (&[exe.clone()][..], &[link.clone()][..]), "a program is always pointed out");
+        assert!(!signs.can_wave());
+
+        // A link to yet another site is new, and pointed out.
+        let mut other = phishy_body("mx.example; dmarc=pass header.from=example.org");
+        other.rich = merel_mime::parse_body(b"Content-Type: text/html\r\n\r\n<a href=\"https://evil.example\">https://admin.google.com</a>").rich;
+        s.bodies.insert("m3".into(), other);
+        assert!(s.phishing_signs("m3").shown.iter().any(|w| matches!(w, Warning::MisleadingLink { host, .. } if host == "evil.example")));
+
+        // Someone else putting this address in From is not vouched for: the signs come back, with a word why.
+        s.bodies.insert("m3".into(), phishy_body("mx.example; spf=fail; dmarc=fail header.from=example.org"));
+        let signs = s.phishing_signs("m3");
+        assert!(signs.shown.contains(&link) && signs.waved.is_empty() && signs.unverified_trust);
+
+        s.run("junk.phishing_again", &json!({ "sender": "News@Example.org" })).unwrap();
+        assert!(s.junk_data().not_phishing.is_empty() && s.take_junk_dirty());
+        assert_eq!(s.run("junk.phishing_again", &Value::Null), Err(CommandError::Param("sender")));
+    }
 
     #[test]
     fn a_sender_is_blocked_from_a_message_and_trusted_back() {

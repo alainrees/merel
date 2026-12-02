@@ -54,6 +54,8 @@ pub struct Tokens {
     /// text on it.
     pub found: Color32,
     pub on_found: Color32,
+    /// The soft red ground of a warning card, such as the signs of phishing over a message.
+    pub danger: Color32,
 }
 
 impl Tokens {
@@ -87,6 +89,7 @@ impl Tokens {
             card_border: Color32::from_rgb(0xE3, 0xE5, 0xE8),
             found: Color32::from_rgb(0xFF, 0xE5, 0x6B),
             on_found: Color32::from_rgb(0x24, 0x24, 0x24),
+            danger: Color32::from_rgb(0xFD, 0xF0, 0xF2),
         }
     }
 
@@ -122,6 +125,7 @@ impl Tokens {
             // A softer yellow than by day, with dark text, as Outlook marks a find in the dark.
             found: Color32::from_rgb(0xE8, 0xC5, 0x4A),
             on_found: Color32::from_rgb(0x1A, 0x1A, 0x1A),
+            danger: Color32::from_rgb(0x3A, 0x23, 0x28),
         }
     }
 
@@ -130,7 +134,7 @@ impl Tokens {
     }
 
     /// The surfaces text and icons are drawn on.
-    pub fn surfaces(&self) -> [Color32; 12] {
+    pub fn surfaces(&self) -> [Color32; 13] {
         [
             self.title_bar,
             self.ribbon,
@@ -144,6 +148,7 @@ impl Tokens {
             self.status_bar,
             self.window,
             self.card,
+            self.danger,
         ]
     }
 

@@ -75,6 +75,53 @@ impl Warning {
     }
 }
 
+impl Warning {
+    /// What "Dit is geen phishing" remembers of this sign, so that the same sign from the same
+    /// sender is not pointed out again; `None` for a sign that is never waved away: failed server
+    /// checks (the message may not come from the sender at all) and attachments that run code
+    /// (a trusted sender's account can be broken into). A link is kept by the two sites, so a
+    /// trusted sender's link to yet another site is still pointed out.
+    pub fn trust_key(&self) -> Option<String> {
+        match self {
+            Warning::Impersonation { name } => Some(format!("name:{}", name.trim().to_lowercase())),
+            Warning::LookalikeDomain { domain, .. } => Some(format!("domain:{domain}")),
+            Warning::MisleadingLink { shown, host } => Some(format!("link:{}>{}", site_of(shown), site_of(host))),
+            Warning::Unauthenticated { .. } | Warning::RiskyAttachment { .. } | Warning::MacroAttachment { .. } => None,
+        }
+    }
+}
+
+/// Whether the receiving mail server vouches that a message really comes from `from`: its own
+/// (topmost) `Authentication-Results` header says DMARC passed for the sender's domain, or that
+/// a DKIM signature of the sender's domain checked out and DMARC did not fail. Headers further
+/// down were written before the message reached your server, by anyone, so they do not count.
+pub fn sender_verified(results: &[String], from: &str) -> bool {
+    let Some(top) = results.first() else { return false };
+    let domain = domain_of(from);
+    if domain.is_empty() {
+        return false;
+    }
+    let lower = top.to_ascii_lowercase();
+    let mut dkim = false;
+    let mut dmarc_pass = false;
+    // Each part between ";" is one check with its properties (the first names the server,
+    // which Microsoft 365 leaves out).
+    for part in lower.split(';') {
+        let words: Vec<&str> = part.split([' ', '\t', '\n', '\r', '(', ')']).filter(|w| !w.is_empty()).collect();
+        let prop = |key: &str| words.iter().find_map(|w| w.strip_prefix(key)).map(|v| v.trim_matches(['"', '@']).trim_end_matches('.'));
+        match words.first().copied() {
+            Some("dmarc=fail") => return false,
+            Some("dmarc=pass") => dmarc_pass = prop("header.from=").is_none_or(|d| d == domain),
+            Some("dkim=pass") => {
+                dkim |=
+                    prop("header.d=").or_else(|| prop("header.i=").map(|i| i.rsplit('@').next().unwrap_or(i))).is_some_and(|d| same_site(d, &domain))
+            }
+            _ => {}
+        }
+    }
+    dmarc_pass || dkim
+}
+
 /// The lower-case domain of an address.
 fn domain_of(email: &str) -> String {
     email.rsplit_once('@').map(|(_, d)| d).unwrap_or("").trim_end_matches('.').to_ascii_lowercase()
@@ -301,6 +348,46 @@ mod tests {
             "a longer domain that merely contains yours is not one edit away"
         );
         assert!(sender_warnings(&addr(None, "sanne@example.org"), &contacts, &[]).is_empty(), "the known domain itself");
+    }
+
+    #[test]
+    fn only_your_own_server_can_vouch_for_the_sender() {
+        let r = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let from = "no-reply@accounts.google.com";
+        assert!(sender_verified(&r(&["mx.example; spf=pass; dkim=pass header.d=google.com; dmarc=pass header.from=accounts.google.com"]), from));
+        assert!(
+            sender_verified(
+                &r(&[
+                    "spf=pass (sender IP is 1.2.3.4) smtp.mailfrom=google.com; dkim=pass (signature was verified) header.d=google.com;dmarc=pass action=none header.from=accounts.google.com;compauth=pass"
+                ]),
+                from
+            ),
+            "Microsoft 365 leaves out the server's name"
+        );
+        assert!(sender_verified(&r(&["mx.example; dkim=pass header.d=google.com; dmarc=none"]), from), "an aligned DKIM signature");
+        assert!(!sender_verified(&r(&["mx.example; dkim=pass header.d=evil.example; dmarc=none"]), from), "a signature of another domain");
+        assert!(!sender_verified(&r(&["mx.example; dkim=pass header.d=google.com; dmarc=fail"]), from), "DMARC failing settles it");
+        assert!(!sender_verified(&r(&["mx.example; dmarc=pass header.from=evil.example"]), from), "DMARC for another domain");
+        assert!(!sender_verified(&r(&["mx.example; spf=pass"]), from), "SPF alone says nothing about the From address");
+        assert!(!sender_verified(&[], from), "no header, no vouching");
+        assert!(
+            !sender_verified(&r(&["mx.example; dmarc=none", "forged.example; dmarc=pass header.from=accounts.google.com"]), from),
+            "a header further down was written before your server saw the message"
+        );
+    }
+
+    #[test]
+    fn only_signs_about_the_sender_and_links_can_be_waved_away() {
+        let link = Warning::MisleadingLink { shown: "admin.google.com".into(), host: "c.gle".into() };
+        assert_eq!(link.trust_key().as_deref(), Some("link:google.com>c.gle"));
+        assert_eq!(Warning::Impersonation { name: "Sanne".into() }.trust_key().as_deref(), Some("name:sanne"));
+        assert_eq!(
+            Warning::LookalikeDomain { domain: "examp1e.org".into(), like: "example.org".into() }.trust_key().as_deref(),
+            Some("domain:examp1e.org")
+        );
+        assert_eq!(Warning::Unauthenticated { checks: "DMARC".into() }.trust_key(), None);
+        assert_eq!(Warning::RiskyAttachment { name: "a.exe".into() }.trust_key(), None);
+        assert_eq!(Warning::MacroAttachment { name: "a.docm".into() }.trust_key(), None);
     }
 
     #[test]

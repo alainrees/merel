@@ -24,6 +24,7 @@ enum Action {
     Block,
     Trust,
     Forget(String),
+    WarnAgain(String),
     Level(JunkLevel),
     Learning(bool),
     Unlearn,
@@ -46,9 +47,10 @@ fn describe(e: &CommandError) -> String {
     }
 }
 
-/// One of the two lists, on a card: its title with how many there are, then each entry with a
+/// One of the lists, on a card: its title with how many there are, then each entry with a
 /// button that lets it go.
-fn list(ui: &mut Ui, t: &Tokens, icon: Icon, title: &str, entries: &[String], empty: &str, action: &mut Option<Action>) {
+fn list(ui: &mut Ui, t: &Tokens, icon: Icon, title: &str, entries: &[String], empty: &str) -> Option<String> {
+    let mut chosen = None;
     helder::card_frame(t).fill(t.window).inner_margin(12).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -71,11 +73,12 @@ fn list(ui: &mut Ui, t: &Tokens, icon: Icon, title: &str, entries: &[String], em
                     ui.add(egui::Label::new(RichText::new(e).color(t.text)).truncate());
                 });
                 if helder::icon_button(ui, t, Icon::X, &tr("junk-remove")).clicked() {
-                    *action = Some(Action::Forget(e.clone()));
+                    chosen = Some(e.clone());
                 }
             });
         }
     });
+    chosen
 }
 
 pub fn window(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
@@ -103,9 +106,21 @@ pub fn window(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
         }
         ui.add_space(12.0);
         ui.columns(2, |cols| {
-            list(&mut cols[0], t, Icon::ShieldAlert, &tr("junk-blocked"), &lists.blocked, &tr("junk-blocked-none"), &mut action);
-            list(&mut cols[1], t, Icon::ShieldCheck, &tr("junk-safe"), &lists.safe, &tr("junk-safe-none"), &mut action);
+            if let Some(e) = list(&mut cols[0], t, Icon::ShieldAlert, &tr("junk-blocked"), &lists.blocked, &tr("junk-blocked-none")) {
+                action = Some(Action::Forget(e));
+            }
+            if let Some(e) = list(&mut cols[1], t, Icon::ShieldCheck, &tr("junk-safe"), &lists.safe, &tr("junk-safe-none")) {
+                action = Some(Action::Forget(e));
+            }
         });
+        // The senders whose signs of phishing were waved away, to be warned about again.
+        let waved = lists.not_phishing_senders();
+        if !waved.is_empty() {
+            ui.add_space(8.0);
+            if let Some(e) = list(ui, t, Icon::ShieldCheck, &tr("junk-not-phishing"), &waved, &tr("junk-not-phishing-none")) {
+                action = Some(Action::WarnAgain(e));
+            }
+        }
         ui.add_space(16.0);
         ui.label(RichText::new(crate::i18n::tr("junk-level")).size(16.0).strong().color(t.text));
         ui.add_space(4.0);
@@ -156,6 +171,7 @@ pub fn window(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
             }
         }
         Some(Action::Forget(e)) => app.run("junk.forget", json!({ "entry": e })),
+        Some(Action::WarnAgain(sender)) => app.run("junk.phishing_again", json!({ "sender": sender })),
         Some(Action::Level(level)) => app.run("junk.level", json!({ "level": level.id() })),
         Some(Action::Learning(on)) => app.run("junk.learning", json!({ "on": on })),
         Some(Action::Unlearn) => app.run("junk.unlearn", serde_json::Value::Null),
