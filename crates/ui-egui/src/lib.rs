@@ -4379,6 +4379,46 @@ mod tests {
     }
 
     #[test]
+    fn what_is_in_sight_stays_put_while_texts_load_and_messages_come_in() {
+        let mut h = harness();
+        with_a_signal_chat(h.state_mut());
+        for n in 2..60 {
+            chat_message(h.state_mut(), n, n % 3 == 0);
+        }
+        // Only the newest have their text yet.
+        let later: Vec<_> =
+            h.state().engine.session.bodies.iter().filter(|(k, _)| k.as_str() < "a1/INBOX#50").map(|(k, v)| (k.clone(), v.clone())).collect();
+        for (k, _) in &later {
+            h.state_mut().engine.session.bodies.remove(k);
+        }
+        h.state_mut().module = Module::Chat;
+        h.run_steps(2);
+        h.get_by_label_contains("Sanne de Vries").click();
+        h.run_steps(4);
+        let y = |h: &egui_kittest::Harness<'_, MailApp>, l: &str| h.get_by_label(l).rect().top();
+        let newest = y(&h, "Bericht nummer 59");
+        for (k, mut b) in later {
+            b.text = format!("{}\nregel twee\nregel drie", b.text);
+            h.state_mut().engine.session.bodies.insert(k, b);
+            h.step();
+            assert_eq!(y(&h, "Bericht nummer 59"), newest, "the newest stays put while texts above it load");
+        }
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 400.0),
+            modifiers: Default::default(),
+            phase: egui::TouchPhase::Move,
+        });
+        h.run_steps(30);
+        let read = y(&h, "Bericht nummer 50");
+        for n in 60..66 {
+            chat_message(h.state_mut(), n, false);
+            h.step();
+            assert_eq!(y(&h, "Bericht nummer 50"), read, "what one reads back stays put");
+        }
+    }
+
+    #[test]
     fn a_web_link_and_the_smiley_by_a_signal_message_take_their_clicks() {
         let mut h = harness();
         // The emoji sheet is 4092 pixels; every graphics card Merel runs on takes that.
