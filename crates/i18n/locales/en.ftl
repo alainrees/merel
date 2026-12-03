@@ -802,6 +802,7 @@ chat-unread-label = { $title }, { $count } unread
 chat-mine = You: { $text }
 chat-encrypted = End-to-end encrypted
 chat-loading = Fetching message…
+chat-loading-chats = Loading your chats from Signal…
 chat-to-newest = To the newest message
 chat-to-newest-count = { $count ->
     [one] 1 new message, to the newest message

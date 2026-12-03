@@ -4353,6 +4353,33 @@ mod tests {
     }
 
     #[test]
+    fn while_signal_still_passes_on_the_chats_after_starting_the_chat_says_it_loads() {
+        let mut h = harness();
+        with_a_signal_chat(h.state_mut());
+        for n in 2..20 {
+            chat_message(h.state_mut(), n, n % 3 == 0);
+        }
+        let account = "a1".to_string();
+        h.state_mut().engine.session.status.insert(account.clone(), merel_engine::AccountStatus::Connecting);
+        h.state_mut().module = Module::Chat;
+        h.run_steps(4);
+        h.get_by_label_contains("Sanne de Vries").click();
+        h.run_steps(4);
+        let loading = merel_i18n::tr("chat-loading-chats");
+        h.get_by_label(&loading);
+        assert!(h.query_by_label("Bericht nummer 19").is_none(), "no messages coming in bit by bit");
+        h.state_mut().engine.session.status.insert(account.clone(), merel_engine::AccountStatus::Online);
+        h.run_steps(4);
+        assert!(h.query_by_label(&loading).is_none());
+        h.get_by_label("Bericht nummer 19");
+        // A later reconnect keeps the chat in sight.
+        h.state_mut().engine.session.status.insert(account, merel_engine::AccountStatus::Connecting);
+        h.run_steps(4);
+        assert!(h.query_by_label(&loading).is_none());
+        h.get_by_label("Bericht nummer 19");
+    }
+
+    #[test]
     fn a_chat_opens_at_the_newest_and_then_stands_still_with_an_arrow_for_what_comes_in() {
         let mut h = harness();
         with_a_signal_chat(h.state_mut());
