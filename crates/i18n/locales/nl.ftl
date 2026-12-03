@@ -799,6 +799,7 @@ chat-unread-label = { $title }, { $count } ongelezen
 chat-mine = Jij: { $text }
 chat-encrypted = End-to-end versleuteld
 chat-loading = Bericht wordt opgehaald…
+chat-loading-chats = Je chats worden geladen uit Signal…
 chat-to-newest = Naar het nieuwste bericht
 chat-to-newest-count = { $count ->
     [one] 1 nieuw bericht, naar het nieuwste bericht

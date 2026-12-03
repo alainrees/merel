@@ -327,6 +327,17 @@ impl Engine {
         self.session.accounts.iter().any(|a| a.id == account_id && is_signal(a))
     }
 
+    /// Whether Merel is still getting the chats of the Signal account `account_id` from its
+    /// program, as just after it starts: connecting, or the program still passing on what it
+    /// has. Until then the chats fill bit by bit.
+    pub fn signal_loading(&self, account_id: &str) -> bool {
+        self.session.accounts.iter().any(|a| {
+            a.id == account_id
+                && is_signal(a)
+                && (self.session.status.get(&a.id) == Some(&crate::AccountStatus::Connecting) || !merel_signal_link::synced(a.address.email()))
+        })
+    }
+
     /// The address of the Signal account `account_id`, which its program is known by.
     pub(crate) fn signal_address(&self, account_id: &str) -> Result<String, String> {
         self.session

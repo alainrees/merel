@@ -71,6 +71,9 @@ pub struct State {
     pub anchor: Option<Anchor>,
     /// The newest message of the open chat that was in sight, to count what came in below it.
     pub seen: Option<String>,
+    /// The Signal accounts whose chats were all there once since Merel started; before that a
+    /// chat shows that it loads, not its messages coming in bit by bit.
+    pub loaded: std::collections::HashSet<String>,
     /// The invitation link on show, with its account.
     pub invite: Option<(String, String)>,
     /// When the link was last copied (egui time), to say so for a moment.
@@ -723,6 +726,13 @@ fn conversation(app: &mut MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat) {
             ui.label(RichText::new(tr_args("chat-not-sent", &[("reason", e.as_str().into())])).color(t.flag));
         }
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
+            if signal_chat && still_loading(app, &chat.account_id) {
+                loading(ui, t);
+                // Once loaded, the chat opens at its newest message.
+                app.chat.anchor = None;
+                app.chat.seen = None;
+                return;
+            }
             let mut react = None;
             let mut reply = None;
             let mut picture = None;
@@ -808,6 +818,30 @@ fn conversation(app: &mut MailApp, ui: &mut Ui, t: &Tokens, chat: &Chat) {
                 app.chat.error = app.engine.react(&id, &emoji).err();
             }
         });
+    });
+}
+
+/// Whether the chats of Signal account `account_id` are still coming in after Merel started.
+/// Once they were all there, it stays so: a later reconnect keeps the chat in sight.
+fn still_loading(app: &mut MailApp, account_id: &str) -> bool {
+    if app.chat.loaded.contains(account_id) {
+        return false;
+    }
+    if app.engine.signal_loading(account_id) {
+        return true;
+    }
+    app.chat.loaded.insert(account_id.to_string());
+    false
+}
+
+/// In place of the messages while they load: a turning circle and what it waits for.
+fn loading(ui: &mut Ui, t: &Tokens) {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
+        ui.add(egui::Spinner::new().size(28.0).color(t.accent));
+        ui.add_space(10.0);
+        ui.label(RichText::new(tr("chat-loading-chats")).color(t.text_dim));
     });
 }
 
