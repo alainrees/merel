@@ -69,7 +69,10 @@ impl Session {
                 m.chat.as_ref().is_some_and(|c| c.handshake.is_none() && c.call.as_ref().is_none_or(|k| k.step == merel_model::CallStep::Ring))
             })
             .collect();
-        messages.sort_by_key(|m| m.date);
+        // Messages of the same second keep one order whatever order they were listed in, or
+        // a chat shuffles them each time Signal's program lists them again. A Signal id starts
+        // with its time in milliseconds, so that is their order too.
+        messages.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.id.cmp(&b.id)));
         for m in messages {
             let Some(folder) = self.folder(&m.folder_id) else { continue };
             if matches!(folder.kind, FolderKind::Junk | FolderKind::Deleted | FolderKind::Drafts) {
@@ -451,6 +454,23 @@ mod tests {
         assert_eq!(sanne.messages, vec!["m1", "m2"], "the copy counts once; plain mail and junk are no chat");
         assert_eq!(sanne.unread, 1, "an own message is never unread");
         assert_eq!(sanne.last, 200);
+    }
+
+    #[test]
+    fn messages_of_the_same_second_keep_their_order_however_they_are_listed() {
+        let mut s = session();
+        let chat = Some(ChatTag::default());
+        s.messages.retain(|m| m.chat.as_ref().is_some_and(|c| c.group_id.is_none()));
+        for id in ["in#1700000000100.sanne", "in#1700000000900.sanne", "in#1700000000500.sanne"] {
+            s.messages.push(message(id, "in", "sanne@example.org", &["alain@voorbeeld.nl"], 1_700_000_000, chat.clone()));
+        }
+        let order = |s: &Session| s.chat(&person_chat_id("a1", "sanne@example.org")).unwrap().messages;
+        let first = order(&s);
+        // Signal's program lists them again, in another order.
+        s.messages.reverse();
+        assert_eq!(order(&s), first, "a listing in another order does not shuffle the chat");
+        let n = first.len();
+        assert_eq!(first[n - 3..], ["in#1700000000100.sanne", "in#1700000000500.sanne", "in#1700000000900.sanne"], "by the millisecond");
     }
 
     #[test]
