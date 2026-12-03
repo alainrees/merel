@@ -1205,11 +1205,8 @@ fn files_in_bubble(
                 .and_then(|r| r.into_dimensions().ok())
                 .unwrap_or((260, 260));
             let scale = (260.0 / w.max(1) as f32).min(260.0 / h.max(1) as f32).min(1.0);
-            let image = egui::Image::from_bytes(crate::attachments::preview_uri(id, n), egui::load::Bytes::Shared(a.bytes.clone()))
-                .fit_to_exact_size(vec2(w as f32 * scale, h as f32 * scale))
-                .corner_radius(8)
-                .sense(Sense::click());
-            let r = ui.add(image);
+            let size = vec2(w as f32 * scale, h as f32 * scale);
+            let r = picture(ui, t, crate::attachments::preview_uri(id, n), a, size, 8.into(), Sense::click());
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, crate::attachments::preview_label(&a.name)));
             if r.on_hover_text(crate::attachments::preview_label(&a.name)).clicked() {
                 *clicked = Some(Clicked::Picture(n));
@@ -1222,6 +1219,35 @@ fn files_in_bubble(
             }
         }
     }
+}
+
+/// A picture in the chat, at `size`. Only a picture near what is in sight is decoded, so that
+/// opening a long chat does not decode all its photos at once, and until it is ready a calm
+/// grey area stands in its place: no turning circles all over, and nothing moves.
+fn picture(
+    ui: &mut Ui,
+    t: &Tokens,
+    uri: String,
+    a: &merel_mime::Attachment,
+    size: egui::Vec2,
+    corner: egui::CornerRadius,
+    sense: Sense,
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size, sense);
+    let near = ui.clip_rect().expand(size.y.max(300.0)).intersects(rect);
+    let ready = near && {
+        let image = egui::Image::from_bytes(uri, egui::load::Bytes::Shared(a.bytes.clone())).corner_radius(corner).show_loading_spinner(false);
+        let ready = matches!(image.load_for_size(ui.ctx(), size), Ok(egui::load::TexturePoll::Ready { .. }));
+        if ready {
+            image.paint_at(ui, rect);
+        }
+        ready
+    };
+    if !ready {
+        ui.painter().rect_filled(rect, corner, t.hover);
+    }
+    r.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::Image));
+    r
 }
 
 /// Whether `a` is the picture of the message's link preview, which is no file of its own.
@@ -1249,11 +1275,7 @@ fn link_preview_card(ui: &mut Ui, t: &Tokens, id: &str, p: &merel_model::LinkPre
                 .unwrap_or((1200, 630));
             let scale = (width / w.max(1) as f32).min(1.0);
             let size = vec2(w as f32 * scale, (h as f32 * scale).min(width));
-            ui.add(
-                egui::Image::from_bytes(crate::attachments::preview_uri(id, n), egui::load::Bytes::Shared(a.bytes.clone()))
-                    .fit_to_exact_size(size)
-                    .corner_radius(egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }),
-            );
+            picture(ui, t, crate::attachments::preview_uri(id, n), a, size, egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, Sense::hover());
         }
         egui::Frame::new().inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
@@ -2159,6 +2181,27 @@ mod tests {
         h.run();
         h.run();
         assert!(h.query_by_label("😀").is_some(), "the picker shows after the dots, and the menu stays open");
+    }
+
+    #[test]
+    fn only_the_pictures_near_what_is_in_sight_are_loaded() {
+        use egui::load::BytesLoader as _;
+        let mut png = Vec::new();
+        image::RgbaImage::new(40, 40).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let one = png.len();
+        let photo = merel_mime::Attachment { name: "foto.png".into(), mime: "image/png".into(), size: one, bytes: png.into() };
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 300.0)).build_ui(move |ui| {
+            let t = Tokens::for_dark(false);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for n in 0..40 {
+                    picture(ui, &t, format!("bytes://chat-test/{n}.png"), &photo, vec2(200.0, 200.0), 8.into(), Sense::click());
+                }
+            });
+        });
+        h.run_steps(3);
+        let loaded = h.ctx.loaders().include.byte_size();
+        assert!(loaded > 0, "what is in sight is loaded");
+        assert!(loaded < 8 * one, "not all 40 pictures at once: {loaded} bytes");
     }
 
     #[test]
