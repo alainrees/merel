@@ -843,115 +843,125 @@ fn run(app: &mut MailApp, ctx: &egui::Context, t: &Tokens, place: Option<&mut Ui
             }
             // The message itself: one white card with the addresses, the subject, the
             // attachments, the formatting bar and the text, and what the automatic save did.
-            helder::card_frame(t).inner_margin(Margin { left: 24, right: 24, top: 8, bottom: 10 }).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let wide = ui.available_width() - LABEL_WIDTH - 12.0;
-                if let Some(from) = from.as_ref().filter(|_| !inline || accounts.len() > 1) {
-                    address_row(ui, t, &tr("compose-from"), |ui| {
-                        if accounts.len() > 1 {
-                            let r = helder::select(ui, t, from, wide, |ui| {
-                                for (id, label) in &accounts {
-                                    if ui.selectable_label(*id == account, label).clicked() {
-                                        new_from = Some(id.clone());
-                                        ui.close();
+            helder::card_frame(t)
+                .inner_margin(if inline {
+                    Margin { left: 16, right: 16, top: 6, bottom: 10 }
+                } else {
+                    Margin { left: 24, right: 24, top: 8, bottom: 10 }
+                })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let wide = ui.available_width() - LABEL_WIDTH - 12.0;
+                    if let Some(from) = from.as_ref().filter(|_| !inline || accounts.len() > 1) {
+                        address_row(ui, t, &tr("compose-from"), |ui| {
+                            if accounts.len() > 1 {
+                                let r = helder::select(ui, t, from, wide, |ui| {
+                                    for (id, label) in &accounts {
+                                        if ui.selectable_label(*id == account, label).clicked() {
+                                            new_from = Some(id.clone());
+                                            ui.close();
+                                        }
                                     }
-                                }
-                            });
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, from_label()));
-                        } else {
-                            let r = ui
-                                .allocate_ui_with_layout(vec2(wide, helder::BUTTON_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.set_min_size(vec2(wide, helder::BUTTON_HEIGHT));
-                                    ui.label(RichText::new(from).size(helder::FIELD_TEXT).color(t.text));
-                                })
-                                .response;
-                            helder::underline(ui, t, &r);
-                        }
-                    });
-                }
-                let show_cc = c.show_cc || !c.cc.trim().is_empty();
-                let show_bcc = c.show_bcc || !c.bcc.trim().is_empty();
-                address_row(ui, t, &tr("compose-to"), |ui| {
-                    let r = helder::underline_field(ui, t, &mut c.to, "", wide - TO_BUTTONS, false);
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, tr("compose-to")));
-                    helder::quiet(ui, t, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        if line_button(ui, t, "CC", show_cc).on_hover_text(tr("compose-cc-hint")).clicked() {
-                            c.show_cc = !show_cc;
-                        }
-                        if line_button(ui, t, "BCC", show_bcc).on_hover_text(tr("compose-bcc-hint")).clicked() {
-                            c.show_bcc = !show_bcc;
-                        }
-                        address_book(ui, t, &contacts, &mut picked_contact);
-                    });
-                });
-                crate::contacts::complete_addresses(ui, t, &app.engine.session, &mut c.to);
-                if show_cc {
-                    address_row(ui, t, "CC", |ui| {
-                        helder::underline_field(ui, t, &mut c.cc, "", wide, false)
-                            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "CC"));
-                    });
-                    crate::contacts::complete_addresses(ui, t, &app.engine.session, &mut c.cc);
-                }
-                if show_bcc {
-                    address_row(ui, t, "BCC", |ui| {
-                        helder::underline_field(ui, t, &mut c.bcc, "", wide, false)
-                            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "BCC"));
-                    });
-                    crate::contacts::complete_addresses(ui, t, &app.engine.session, &mut c.bcc);
-                }
-                if !inline {
-                    address_row(ui, t, &tr("compose-subject"), |ui| {
-                        let room = wide - SUBJECT_MENU - if c.encrypt { 230.0 } else { 0.0 };
-                        helder::underline_field(ui, t, &mut c.subject, "", room, false)
-                            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, tr("compose-subject")));
-                        if c.encrypt {
-                            pill(ui, t, Icon::Lock, &tr("compose-encrypted-pill"));
-                        }
-                        helder::quiet(ui, t, |ui| crate::importance::subject_menu(ui, t, &mut c.importance));
-                    });
-                }
-                if !c.attachments.is_empty() {
-                    ui.add_space(12.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                        for (i, a) in c.attachments.iter().enumerate() {
-                            if attachment_tile(ui, t, &a.name, a.bytes.len()) {
-                                remove = Some(i);
+                                });
+                                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, from_label()));
+                            } else {
+                                let r = ui
+                                    .allocate_ui_with_layout(
+                                        vec2(wide, helder::BUTTON_HEIGHT),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_min_size(vec2(wide, helder::BUTTON_HEIGHT));
+                                            ui.label(RichText::new(from).size(helder::FIELD_TEXT).color(t.text));
+                                        },
+                                    )
+                                    .response;
+                                helder::underline(ui, t, &r);
                             }
+                        });
+                    }
+                    let show_cc = c.show_cc || !c.cc.trim().is_empty();
+                    let show_bcc = c.show_bcc || !c.bcc.trim().is_empty();
+                    address_row(ui, t, &tr("compose-to"), |ui| {
+                        let r = helder::underline_field(ui, t, &mut c.to, "", wide - TO_BUTTONS, false);
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, tr("compose-to")));
+                        helder::quiet(ui, t, |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if line_button(ui, t, "CC", show_cc).on_hover_text(tr("compose-cc-hint")).clicked() {
+                                c.show_cc = !show_cc;
+                            }
+                            if line_button(ui, t, "BCC", show_bcc).on_hover_text(tr("compose-bcc-hint")).clicked() {
+                                c.show_bcc = !show_bcc;
+                            }
+                            address_book(ui, t, &contacts, &mut picked_contact);
+                        });
+                    });
+                    crate::contacts::complete_addresses(ui, t, &app.engine.session, &mut c.to);
+                    if show_cc {
+                        address_row(ui, t, "CC", |ui| {
+                            helder::underline_field(ui, t, &mut c.cc, "", wide, false)
+                                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "CC"));
+                        });
+                        crate::contacts::complete_addresses(ui, t, &app.engine.session, &mut c.cc);
+                    }
+                    if show_bcc {
+                        address_row(ui, t, "BCC", |ui| {
+                            helder::underline_field(ui, t, &mut c.bcc, "", wide, false)
+                                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "BCC"));
+                        });
+                        crate::contacts::complete_addresses(ui, t, &app.engine.session, &mut c.bcc);
+                    }
+                    if !inline {
+                        address_row(ui, t, &tr("compose-subject"), |ui| {
+                            let room = wide - SUBJECT_MENU - if c.encrypt { 230.0 } else { 0.0 };
+                            helder::underline_field(ui, t, &mut c.subject, "", room, false)
+                                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, tr("compose-subject")));
+                            if c.encrypt {
+                                pill(ui, t, Icon::Lock, &tr("compose-encrypted-pill"));
+                            }
+                            helder::quiet(ui, t, |ui| crate::importance::subject_menu(ui, t, &mut c.importance));
+                        });
+                    }
+                    if !c.attachments.is_empty() {
+                        ui.add_space(12.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                            for (i, a) in c.attachments.iter().enumerate() {
+                                if attachment_tile(ui, t, &a.name, a.bytes.len()) {
+                                    remove = Some(i);
+                                }
+                            }
+                        });
+                    }
+                    if let Some(e) = &c.error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(e).color(t.flag));
+                    }
+                    ui.add_space(10.0);
+                    rich_edit::bar(ui, t, &mut c.editor, &mut c.body);
+                    ui.add_space(4.0);
+                    if inline {
+                        // The reading pane scrolls the answer and the original together.
+                        rich_edit::edit(ui, t, &mut c.editor, &mut c.body, &tr("compose-body"), "", INLINE_TEXT_HEIGHT);
+                        if let (Some(q), Some(view)) = (&c.quote, &quote) {
+                            load_images |= quote_block(ui, t, q, view, &original, remote.as_ref());
+                        }
+                        return;
+                    }
+                    let status = 22.0;
+                    egui::ScrollArea::vertical().auto_shrink(false).max_height(ui.available_height() - status).show(ui, |ui| {
+                        let height = if quote.is_some() { INLINE_TEXT_HEIGHT } else { ui.available_height() };
+                        rich_edit::edit(ui, t, &mut c.editor, &mut c.body, &tr("compose-body"), "", height);
+                        if let (Some(q), Some(view)) = (&c.quote, &quote) {
+                            load_images |= quote_block(ui, t, q, view, &original, remote.as_ref());
                         }
                     });
-                }
-                if let Some(e) = &c.error {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(e).color(t.flag));
-                }
-                ui.add_space(10.0);
-                rich_edit::bar(ui, t, &mut c.editor, &mut c.body);
-                ui.add_space(4.0);
-                if inline {
-                    // The reading pane scrolls the answer and the original together.
-                    rich_edit::edit(ui, t, &mut c.editor, &mut c.body, &tr("compose-body"), "", INLINE_TEXT_HEIGHT);
-                    if let (Some(q), Some(view)) = (&c.quote, &quote) {
-                        load_images |= quote_block(ui, t, q, view, &original, remote.as_ref());
-                    }
-                    return;
-                }
-                let status = 22.0;
-                egui::ScrollArea::vertical().auto_shrink(false).max_height(ui.available_height() - status).show(ui, |ui| {
-                    let height = if quote.is_some() { INLINE_TEXT_HEIGHT } else { ui.available_height() };
-                    rich_edit::edit(ui, t, &mut c.editor, &mut c.body, &tr("compose-body"), "", height);
-                    if let (Some(q), Some(view)) = (&c.quote, &quote) {
-                        load_images |= quote_block(ui, t, q, view, &original, remote.as_ref());
-                    }
+                    ui.horizontal(|ui| {
+                        ui.set_height(status);
+                        if let Some(text) = &saved_text {
+                            helder::right(ui, |ui| ui.label(RichText::new(text).size(13.0).color(t.text_dim)));
+                        }
+                    });
                 });
-                ui.horizontal(|ui| {
-                    ui.set_height(status);
-                    if let Some(text) = &saved_text {
-                        helder::right(ui, |ui| ui.label(RichText::new(text).size(13.0).color(t.text_dim)));
-                    }
-                });
-            });
         });
     };
     match place {
@@ -1101,13 +1111,19 @@ fn quote_block(
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
     ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, t.card_border));
     ui.add_space(12.0);
+    // The labels in bold, as Outlook writes them; the app's own bold face once it is loaded.
+    let bold = {
+        let (family, _) = crate::fonts::family(merel_model::rich::Face::Sans, true, false);
+        let loaded = ui.ctx().fonts(|f| f.definitions().families.contains_key(&family));
+        if loaded { family } else { egui::FontFamily::Proportional }
+    };
     let r = ui
         .vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             for (label, value) in &q.header {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(RichText::new(format!("{label}:")).strong().size(14.0).color(t.text));
+                    ui.label(RichText::new(format!("{label}:")).family(bold.clone()).size(14.0).color(t.text));
                     ui.label(RichText::new(value).size(14.0).color(t.text));
                 });
             }
