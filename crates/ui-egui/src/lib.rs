@@ -407,6 +407,13 @@ impl MailApp {
     /// on the app icon, reminders and the update check. On macOS the main window can be hidden
     /// with Merel still running, and then only this runs (see the app's `logic`).
     pub fn logic(&mut self, ctx: &egui::Context) {
+        // Only before the first pass of a frame. When a pass is done again, unseen, to set
+        // something right (a chat that holds its place, a bubble's width), news taken in then
+        // would show in the last pass, which nothing sets right any more: a long chat jumped for
+        // a moment each time a batch of its messages came in.
+        if ctx.current_pass_index() > 0 {
+            return;
+        }
         self.engine.poll();
         room::tick(self, ctx);
         signal_call::tick(self, ctx);
@@ -4350,6 +4357,30 @@ mod tests {
         (m.from, m.to) = if mine { (me, vec![sanne]) } else { (sanne, vec![me]) };
         s.bodies.insert(m.id.clone(), merel_engine::Body { text: format!("Bericht nummer {n}"), ..Default::default() });
         s.messages.push(m);
+    }
+
+    #[test]
+    fn news_is_taken_in_before_a_frame_and_not_in_a_pass_done_again() {
+        // A pass done again shows as it is: what came in then would show unset (a long chat
+        // jumped for a moment each time a batch of its messages came in).
+        let ctx = egui::Context::default();
+        let mut app = MailApp::new(Engine::sample());
+        let mut titles = Vec::new();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            app.logic(ui.ctx());
+            titles.push(app.title.clone());
+            if ui.ctx().current_pass_index() == 0 {
+                // News in between passes; the pass is done again.
+                let inbox = app.engine.session.folders.iter_mut().find(|f| f.kind == FolderKind::Inbox).unwrap();
+                inbox.unread += 7;
+                ui.ctx().request_discard("test");
+            }
+        });
+        out.textures_delta.clear();
+        assert_eq!(titles.len(), 2, "the pass was done again");
+        assert_eq!(titles[0], titles[1], "nothing new taken in during the second pass");
+        ctx.run_ui(Default::default(), |ui| app.logic(ui.ctx())).textures_delta.clear();
+        assert_ne!(app.title, titles[1], "the next frame takes it in");
     }
 
     #[test]
