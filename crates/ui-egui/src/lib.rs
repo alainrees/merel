@@ -2863,6 +2863,18 @@ fn reading_pane(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
         });
         return;
     }
+    // An answer written in the reading pane stays with its message, as in Outlook: under its
+    // subject, with the original under the text. Choosing another message puts it aside as a
+    // draft.
+    if let Some(c) = app.compose.as_ref().filter(|c| c.inline) {
+        if c.reply_of.as_deref() == Some(m.id.as_str()) {
+            ui.label(RichText::new(&m.subject).size(20.0).strong().color(t.text));
+            ui.add_space(10.0);
+            compose::show_inline(app, ui, t);
+            return;
+        }
+        app.put_aside();
+    }
     let in_junk = app.engine.session.folder(&m.folder_id).is_some_and(|f| f.kind == FolderKind::Junk);
     // "Snel antwoorden", as the new Outlook has it under a message: one click to a reply.
     if !in_junk && quick_reply(ui, t, m.from.display()) {
@@ -3907,7 +3919,7 @@ mod tests {
         h.run();
         let c = h.state().compose.as_ref().expect("a new message opens");
         assert!(c.subject.starts_with("Fw:"), "{}", c.subject);
-        assert!(!c.body.contains("schreef"), "nothing is quoted, the message travels whole: {}", c.body);
+        assert!(c.quote.is_none() && !c.body.contains("schreef"), "nothing is quoted, the message travels whole: {}", c.body);
         assert_eq!(c.attachments.len(), 1);
         let a = &c.attachments[0];
         assert_eq!((a.name.as_str(), a.mime.as_str()), (crate::eml::file_name(&m.subject).as_str(), "message/rfc822"));

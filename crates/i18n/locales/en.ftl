@@ -381,6 +381,13 @@ later-tonight = Tonight at 20:00
 later-tomorrow-evening = Tomorrow evening at 20:00
 later-tomorrow-morning = Tomorrow morning at 08:00
 later-monday-morning = Monday morning at 08:00
+quote-from = From
+quote-date = Date
+quote-to = To
+quote-subject = Subject
+quote-label = Original message
+compose-pop-out = Pop out
+compose-pop-out-hint = Moves the reply into a window of its own, with more room
 reply-header = On { $date }, { $name } <{ $email }> wrote:
 forward-header = ---------- Forwarded message ----------
     From: { $name } <{ $email }>

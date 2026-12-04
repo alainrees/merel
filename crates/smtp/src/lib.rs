@@ -69,14 +69,48 @@ pub fn build_for_store(from: &Address, draft: &Draft) -> Result<Message, SmtpErr
 }
 
 /// The body: the text alone, or with formatting the text beside an HTML version made from it,
-/// for the reader's program to choose.
+/// for the reader's program to choose. An answer or a forward has the original under the text,
+/// with its header block, in both versions; the pictures embedded in the original go with the
+/// HTML version, as Outlook sends them.
 fn text_part(draft: &Draft) -> MultiPart {
     let rich = draft.rich.as_ref().filter(|r| !r.is_plain());
-    let (plain, html) = match rich {
-        Some(r) => (r.to_plain(&draft.body), r.to_html(&draft.body)),
-        None => (draft.body.clone(), String::new()),
+    let (mut plain, mut html) = match (rich, &draft.quote) {
+        (Some(r), _) => (r.to_plain(&draft.body), r.to_html(&draft.body)),
+        (None, Some(_)) => (draft.body.clone(), merel_model::rich::Rich::plain(&draft.body).to_html(&draft.body)),
+        (None, None) => (draft.body.clone(), String::new()),
     };
-    MultiPart::alternative().singlepart(SinglePart::plain(plain)).singlepart(SinglePart::html(html))
+    let Some(quote) = &draft.quote else {
+        return MultiPart::alternative().singlepart(SinglePart::plain(plain)).singlepart(SinglePart::html(html));
+    };
+    if !plain.ends_with('\n') {
+        plain.push('\n');
+    }
+    plain.push('\n');
+    plain.push_str(&quote.plain());
+    let at = html.rfind("</body>").unwrap_or(html.len());
+    html.insert_str(at, &quote.html());
+    let alternative = MultiPart::alternative().singlepart(SinglePart::plain(plain)).singlepart(SinglePart::html(html));
+    let wanted: Vec<&merel_model::QuoteImage> = if quote.has_html() {
+        quote.images.iter().filter(|i| quote.html.as_deref().is_some_and(|h| h.contains(&format!("cid:{}", i.cid)))).collect()
+    } else {
+        Vec::new()
+    };
+    if wanted.is_empty() {
+        return alternative;
+    }
+    let mut related = MultiPart::related().multipart(alternative);
+    for i in wanted {
+        let kind = ContentType::parse(&i.mime).or_else(|_| ContentType::parse("application/octet-stream"));
+        if let Ok(kind) = kind {
+            related = related.singlepart(Attachment::new_inline(i.cid.clone()).body(i.bytes.clone(), kind));
+        }
+    }
+    related
+}
+
+/// Whether the message goes out with an HTML version: formatted text, or an original under it.
+fn has_html(draft: &Draft) -> bool {
+    draft.rich.as_ref().is_some_and(|r| !r.is_plain()) || draft.quote.is_some()
 }
 
 fn build_message(from: &Address, draft: &Draft, keep_bcc: bool) -> Result<Message, SmtpError> {
@@ -169,7 +203,7 @@ fn build_message(from: &Address, draft: &Draft, keep_bcc: bool) -> Result<Messag
             }
         }
     }
-    let formatted = draft.rich.as_ref().is_some_and(|r| !r.is_plain());
+    let formatted = has_html(draft);
     if draft.attachments.is_empty() {
         if formatted {
             return b.multipart(text_part(draft)).map_err(|e| SmtpError::Build(e.to_string()));
@@ -376,5 +410,41 @@ mod tests {
     fn refuses_an_empty_recipient_list() {
         let from = Address::new(None, "jij@example.org").unwrap();
         assert!(build(&from, &Draft::default()).is_err());
+    }
+
+    #[test]
+    fn an_answer_has_the_original_under_it_in_html_with_its_pictures() {
+        use merel_model::{Quote, QuoteImage};
+        let from = Address::new(None, "jij@example.org").unwrap();
+        let quote = Quote {
+            header: vec![("Van".into(), "Sanne <sanne@example.org>".into()), ("Onderwerp".into(), "Planning".into())],
+            text: "Tien uur?".into(),
+            html: Some("<p>Tien <b>uur</b>?</p><p><img src=\"cid:foto@x\" alt=\"foto\"></p>".into()),
+            images: vec![
+                QuoteImage { cid: "foto@x".into(), mime: "image/png".into(), bytes: vec![137, 80, 78, 71] },
+                QuoteImage { cid: "unused@x".into(), mime: "image/png".into(), bytes: vec![1] },
+            ],
+        };
+        let draft = Draft {
+            to: vec![Address::new(None, "sanne@example.org").unwrap()],
+            subject: "Re: Planning".into(),
+            body: "Prima.\n".into(),
+            quote: Some(quote),
+            ..Draft::default()
+        };
+        let text = String::from_utf8(build(&from, &draft).unwrap().formatted()).unwrap();
+        assert!(text.contains("multipart/related") && text.contains("multipart/alternative"), "{text}");
+        assert!(text.contains("Content-ID: <foto@x>") && !text.contains("unused@x"), "{text}");
+        let parsed = merel_mime::parse_body(text.as_bytes());
+        assert!(
+            parsed.text.contains("Prima.") && parsed.text.contains("Van: Sanne <sanne@example.org>") && parsed.text.contains("Tien uur?"),
+            "{}",
+            parsed.text
+        );
+        assert!(!parsed.text.contains("> Tien"), "no quote marks");
+        let rich = parsed.rich.expect("an HTML version");
+        let html = rich.to_html();
+        assert!(html.contains("Prima.") && html.contains("Van:") && html.contains("uur"), "{html}");
+        assert_eq!(parsed.images.len(), 1, "the embedded picture goes along");
     }
 }

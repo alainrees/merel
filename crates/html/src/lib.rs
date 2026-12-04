@@ -15,6 +15,9 @@
 
 mod css;
 mod dom;
+mod write;
+
+pub use write::escape;
 
 use base64::Engine as _;
 use html5ever::tendril::TendrilSink;

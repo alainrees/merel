@@ -69,6 +69,7 @@ pub enum Icon {
     Reply,
     ReplyAll,
     Save,
+    PopOut,
     Send,
     Download,
     Search,
@@ -145,7 +146,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, for the test that each one loads.
-    pub const ALL: [Icon; 111] = [
+    pub const ALL: [Icon; 112] = [
         Icon::Archive,
         Icon::Bell,
         Icon::Calendar,
@@ -185,6 +186,7 @@ impl Icon {
         Icon::Reply,
         Icon::ReplyAll,
         Icon::Save,
+        Icon::PopOut,
         Icon::Send,
         Icon::Download,
         Icon::Search,
@@ -306,6 +308,7 @@ impl Icon {
             Icon::Reply => svg!("reply"),
             Icon::ReplyAll => svg!("reply-all"),
             Icon::Save => svg!("save"),
+            Icon::PopOut => svg!("square-arrow-out-up-right"),
             Icon::Send => svg!("send"),
             Icon::Download => svg!("download"),
             Icon::Search => svg!("search"),
