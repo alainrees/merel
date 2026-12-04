@@ -15,6 +15,7 @@ mod junk;
 mod learn;
 mod online;
 mod quicksteps;
+mod quote;
 pub mod rich;
 mod rules;
 mod safety;
@@ -38,6 +39,7 @@ pub use junk::{JunkLevel, JunkLists, MAX_JUNK_ENTRY, NotPhishing, entry_covers, 
 pub use learn::{JUNK_SCORE, Learned, MIN_TRAINED};
 pub use online::{MAX_LINK as MAX_MEETING_LINK, MeetingLink, Service as MeetingService, find_meeting_link, meeting_link};
 pub use quicksteps::{MAX_QUICK_STEP_NAME, QuickStep, QuickStepError};
+pub use quote::{MAX_QUOTE_HTML, Quote, QuoteImage};
 pub use rules::{MAX_RULE_TEXT, Rule, RuleError, RuleField};
 pub use safety::{
     AttachmentRisk, MACRO_EXTENSIONS, RISKY_EXTENSIONS, Warning, attachment_risk, attachment_warnings, authentication_warning, host_of,
@@ -409,6 +411,10 @@ pub struct Draft {
     /// only end-to-end encrypted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<ChatTag>,
+    /// The message this answers or forwards, under the new text with its own header block;
+    /// with it the message goes out as HTML with the text beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<Quote>,
 }
 
 impl Draft {
@@ -490,6 +496,9 @@ pub struct StoredDraft {
     /// See [`Draft::rich`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich: Option<rich::Rich>,
+    /// See [`Draft::quote`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<Quote>,
 }
 
 impl StoredDraft {
@@ -519,6 +528,7 @@ impl StoredDraft {
             encrypt: self.encrypt,
             rich: rich.filter(|r| !r.is_plain()),
             chat: None,
+            quote: self.quote.clone(),
         })
     }
 

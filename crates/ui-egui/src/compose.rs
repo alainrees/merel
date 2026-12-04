@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use egui::{Margin, RichText, Stroke, Ui, vec2};
 
 use merel_engine::SendState;
-use merel_model::{Address, Draft, DraftAttachment, FolderKind, Importance, MAX_ATTACHMENTS, MessageHeader, StoredDraft};
+use merel_model::{Address, Draft, DraftAttachment, FolderKind, Importance, MAX_ATTACHMENTS, MessageHeader, Quote, QuoteImage, StoredDraft};
 
 use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 
@@ -78,6 +78,16 @@ pub struct Compose {
     /// What Send found worth a second look, with the moment chosen if "Later verzenden" was
     /// pressed; the window shows it and waits for "Toch verzenden" or a change to the message.
     pub check: Option<Check>,
+    /// The message this answers or forwards, shown under the text with its header block and
+    /// sent along under it, as Outlook does.
+    pub quote: Option<Quote>,
+    /// Shown in the reading pane under the message it answers rather than in a window of its
+    /// own, as Outlook writes a reply; the button at its top right moves it into a window.
+    pub inline: bool,
+    /// The message in the session this answers or forwards, while it is shown there.
+    pub reply_of: Option<String>,
+    /// `quote` read back into a layout tree with its pictures, to draw; made once.
+    quote_view: Option<std::rc::Rc<(merel_html::Document, Vec<merel_mime::InlineImage>)>>,
 }
 
 /// Outlook's reminders before a message goes: "Je schrijft over een bijlage…" and "Het bericht
@@ -202,8 +212,24 @@ pub(crate) fn prefixed(subject: &str, prefix: &str) -> String {
     if s.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()) { s.to_string() } else { format!("{prefix} {s}") }
 }
 
-fn quoted(text: &str) -> String {
-    text.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
+/// "vrijdag 4 december 2026 om 13:56", in the computer's time zone, for the header block
+/// above an original.
+fn quote_date(ts: i64) -> String {
+    let Some(t) = DateTime::from_timestamp(ts, 0).map(|t| t.with_timezone(&Local)) else { return dates::long(ts) };
+    let d = t.date_naive();
+    let day = format!("{} {} {} {}", calendar::weekday_name(d), d.day(), calendar::month_name(d.month()), d.year());
+    crate::i18n::tr_args("date-at-time", &[("day", day.into()), ("time", format!("{:02}:{:02}", t.hour(), t.minute()).into())])
+}
+
+/// The original under an answer or a forward: Outlook's header block (Van, Datum, Aan,
+/// Onderwerp) and the text; the HTML follows with [`Compose::with_original_html`].
+pub fn quote_of(m: &MessageHeader, text: &str) -> Quote {
+    let mut header = vec![(tr("quote-from"), join(std::slice::from_ref(&m.from))), (tr("quote-date"), quote_date(m.date))];
+    if !m.to.is_empty() {
+        header.push((tr("quote-to"), join(&m.to)));
+    }
+    header.push((tr("quote-subject"), m.subject.clone()));
+    Quote { header, text: text.to_string(), html: None, images: Vec::new() }
 }
 
 impl Compose {
@@ -233,12 +259,12 @@ impl Compose {
             check: None,
             initial: String::new(),
             error: None,
+            quote: None,
+            inline: false,
+            reply_of: None,
+            quote_view: None,
         };
         let Some((m, text, me)) = original else { return c };
-        let header = crate::i18n::tr_args(
-            "reply-header",
-            &[("date", dates::long(m.date).into()), ("name", m.from.display().into()), ("email", m.from.email().into())],
-        );
         match kind {
             Kind::New => {}
             Kind::Reply | Kind::ReplyAll => {
@@ -249,25 +275,69 @@ impl Compose {
                 }
                 c.subject = prefixed(&m.subject, "Re:");
                 c.in_reply_to = m.message_id.clone();
-                c.body = format!("\n\n{header}\n{}", quoted(text));
+                c.quote = Some(quote_of(m, text));
             }
             Kind::Forward => {
                 c.subject = prefixed(&m.subject, "Fw:");
-                let to: Vec<&str> = m.to.iter().map(|a| a.email()).collect();
-                let header = crate::i18n::tr_args(
-                    "forward-header",
-                    &[
-                        ("name", m.from.display().into()),
-                        ("email", m.from.email().into()),
-                        ("date", dates::long(m.date).into()),
-                        ("subject", m.subject.as_str().into()),
-                        ("to", to.join("; ").into()),
-                    ],
-                );
-                c.body = format!("\n\n{header}\n\n{text}");
+                c.quote = Some(quote_of(m, text));
             }
         }
         c
+    }
+
+    /// Takes the original's HTML and its embedded pictures into the quote, as the reading pane
+    /// showed them: written again by Merel from its layout tree, so nothing of the sender's
+    /// own markup goes along.
+    pub fn with_original_html(mut self, doc: &merel_html::Document, images: &[merel_mime::InlineImage]) -> Self {
+        if let Some(q) = self.quote.as_mut() {
+            let html = doc.to_html();
+            if html.len() <= merel_model::MAX_QUOTE_HTML {
+                let wanted = doc.inline_image_ids();
+                q.images = images
+                    .iter()
+                    .filter(|i| wanted.contains(&i.cid))
+                    .map(|i| QuoteImage { cid: i.cid.clone(), mime: i.mime.clone(), bytes: i.bytes.to_vec() })
+                    .collect();
+                q.html = Some(html);
+            }
+        }
+        self.quote_view = None;
+        self
+    }
+
+    /// The quote as a layout tree with its pictures, read once.
+    pub(crate) fn quote_view(&mut self) -> Option<std::rc::Rc<(merel_html::Document, Vec<merel_mime::InlineImage>)>> {
+        let q = self.quote.as_ref()?;
+        if self.quote_view.is_none() {
+            let doc = match q.html.as_deref() {
+                Some(html) => merel_html::parse(html),
+                None => merel_html::Document {
+                    blocks: q
+                        .text
+                        .trim_end()
+                        .split("\n\n")
+                        .map(|p| {
+                            let mut inlines = Vec::new();
+                            for (i, line) in p.lines().enumerate() {
+                                if i > 0 {
+                                    inlines.push(merel_html::Inline::Break);
+                                }
+                                inlines.push(merel_html::Inline::Text { text: line.to_string(), style: merel_html::Style::default() });
+                            }
+                            merel_html::Block::Paragraph(inlines)
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+            };
+            let images = q
+                .images
+                .iter()
+                .map(|i| merel_mime::InlineImage { cid: i.cid.clone(), mime: i.mime.clone(), bytes: i.bytes.clone().into() })
+                .collect();
+            self.quote_view = Some(std::rc::Rc::new((doc, images)));
+        }
+        self.quote_view.clone()
     }
 
     /// Puts `signature` under the text, above any quoted or forwarded message, with the usual
@@ -300,6 +370,7 @@ impl Compose {
         c.read_receipt = d.read_receipt;
         c.sign = d.sign;
         c.encrypt = d.encrypt;
+        c.quote = d.quote.clone();
         c.seen = c.state();
         c
     }
@@ -351,6 +422,7 @@ impl Compose {
             sign: self.sign,
             encrypt: self.encrypt,
             rich: self.editor.stored(&self.body),
+            quote: self.quote.clone(),
         }
     }
 
@@ -444,7 +516,18 @@ impl MailApp {
             }
             _ => Vec::new(),
         };
-        let mut c = Compose::new(kind, original).with_signature(&signature).opened_from(&account_id);
+        let mut c = Compose::new(kind, original).with_signature(&signature);
+        if let Some(m) = session.selected().filter(|_| kind != Kind::New) {
+            c.reply_of = Some(m.id.clone());
+            if let Some(b) = session.bodies.get(&m.id)
+                && let Some(doc) = b.rich.as_ref()
+            {
+                c = c.with_original_html(doc, &b.images);
+            }
+            // Outlook writes the answer in the reading pane, under the message, when there is one.
+            c.inline = self.module == crate::Module::Mail && self.view.reading_pane != crate::view::ReadingPane::Off && !self.message_window;
+        }
+        let mut c = c.opened_from(&account_id);
         for (name, bytes) in forwarded {
             if let Err(e) = c.add_attachment(&name, bytes) {
                 c.error = Some(e);
@@ -490,7 +573,7 @@ impl MailApp {
 
     /// Closes the compose window. What was written is put aside as a draft; an untouched
     /// window, or one emptied on purpose, leaves nothing behind.
-    fn put_aside(&mut self) {
+    pub(crate) fn put_aside(&mut self) {
         let Some(c) = self.compose.take() else { return };
         if c.is_blank() {
             self.forget_draft(c.stored.as_deref());
@@ -557,8 +640,30 @@ pub fn not_sent() -> String {
     tr("compose-not-sent")
 }
 
-/// Draws the window when there is one. Returns after the window closes itself.
+/// Draws the window when there is one. Returns after the window closes itself. An answer
+/// written in the reading pane is drawn there (see [`show_inline`]); when the reading pane is
+/// not on screen it moves into a window of its own, so it never goes out of sight unsaved.
 pub fn show(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
+    let pane = app.module == crate::Module::Mail && app.view.reading_pane != crate::view::ReadingPane::Off && !app.message_window;
+    if let Some(c) = app.compose.as_mut()
+        && c.inline
+    {
+        if pane {
+            return;
+        }
+        c.inline = false;
+    }
+    run(app, ctx, t, None);
+}
+
+/// Draws the answer being written in the reading pane, under the message's subject.
+pub fn show_inline(app: &mut MailApp, ui: &mut Ui, t: &Tokens) {
+    let ctx = ui.ctx().clone();
+    run(app, &ctx, t, Some(ui));
+}
+
+fn run(app: &mut MailApp, ctx: &egui::Context, t: &Tokens, place: Option<&mut Ui>) {
+    let inline = place.is_some();
     let Some(c) = app.compose.as_mut() else { return };
     let account =
         if c.account_id.is_empty() { app.engine.session.current_account().map(|a| a.id.clone()).unwrap_or_default() } else { c.account_id.clone() };
@@ -612,7 +717,14 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
     let now = ctx.input(|i| i.time);
     let saved_text = c.saved_at.map(saved_text);
     let title = tr(if c.from_draft { "compose-title-draft" } else { "compose-title-new" });
-    helder::item_window(ctx, t, "compose-window", &title, vec2(900.0, 700.0), &mut open, |ui| {
+    let quote = c.quote_view();
+    // Pictures on the internet in the original show only when the person asked for them for
+    // that message, in the reading pane or here.
+    let original = c.reply_of.clone().unwrap_or_default();
+    let remote = app.remote.snapshot(&original);
+    let mut load_images = false;
+    let mut pop_out = false;
+    let mut form = |ui: &mut Ui| {
         // Files dropped onto the window become attachments; files hovering over it get a hint.
         // The window's own input, as it may be a window of its own.
         let dropped: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
@@ -675,7 +787,14 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
                         if icon_button(ui, t, Icon::Trash, &discard_label()).on_hover_text(tr("compose-discard-hint")).clicked() {
                             discard = true;
                         }
-                        if icon_button(ui, t, Icon::Save, &put_aside_label()).on_hover_text(tr("compose-put-aside-hint")).clicked() {
+                        if inline {
+                            if icon_button(ui, t, Icon::PopOut, &pop_out_label()).on_hover_text(tr("compose-pop-out-hint")).clicked() {
+                                pop_out = true;
+                            }
+                            if let Some(text) = &saved_text {
+                                ui.label(RichText::new(text).size(13.0).color(t.text_dim));
+                            }
+                        } else if icon_button(ui, t, Icon::Save, &put_aside_label()).on_hover_text(tr("compose-put-aside-hint")).clicked() {
                             put_aside = true;
                         }
                         if hovering {
@@ -727,7 +846,7 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
             helder::card_frame(t).inner_margin(Margin { left: 24, right: 24, top: 8, bottom: 10 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let wide = ui.available_width() - LABEL_WIDTH - 12.0;
-                if let Some(from) = &from {
+                if let Some(from) = from.as_ref().filter(|_| !inline || accounts.len() > 1) {
                     address_row(ui, t, &tr("compose-from"), |ui| {
                         if accounts.len() > 1 {
                             let r = helder::select(ui, t, from, wide, |ui| {
@@ -781,15 +900,17 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
                     });
                     crate::contacts::complete_addresses(ui, t, &app.engine.session, &mut c.bcc);
                 }
-                address_row(ui, t, &tr("compose-subject"), |ui| {
-                    let room = wide - SUBJECT_MENU - if c.encrypt { 230.0 } else { 0.0 };
-                    helder::underline_field(ui, t, &mut c.subject, "", room, false)
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, tr("compose-subject")));
-                    if c.encrypt {
-                        pill(ui, t, Icon::Lock, &tr("compose-encrypted-pill"));
-                    }
-                    helder::quiet(ui, t, |ui| crate::importance::subject_menu(ui, t, &mut c.importance));
-                });
+                if !inline {
+                    address_row(ui, t, &tr("compose-subject"), |ui| {
+                        let room = wide - SUBJECT_MENU - if c.encrypt { 230.0 } else { 0.0 };
+                        helder::underline_field(ui, t, &mut c.subject, "", room, false)
+                            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, tr("compose-subject")));
+                        if c.encrypt {
+                            pill(ui, t, Icon::Lock, &tr("compose-encrypted-pill"));
+                        }
+                        helder::quiet(ui, t, |ui| crate::importance::subject_menu(ui, t, &mut c.importance));
+                    });
+                }
                 if !c.attachments.is_empty() {
                     ui.add_space(12.0);
                     ui.horizontal_wrapped(|ui| {
@@ -808,10 +929,21 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
                 ui.add_space(10.0);
                 rich_edit::bar(ui, t, &mut c.editor, &mut c.body);
                 ui.add_space(4.0);
+                if inline {
+                    // The reading pane scrolls the answer and the original together.
+                    rich_edit::edit(ui, t, &mut c.editor, &mut c.body, &tr("compose-body"), "", INLINE_TEXT_HEIGHT);
+                    if let (Some(q), Some(view)) = (&c.quote, &quote) {
+                        load_images |= quote_block(ui, t, q, view, &original, remote.as_ref());
+                    }
+                    return;
+                }
                 let status = 22.0;
                 egui::ScrollArea::vertical().auto_shrink(false).max_height(ui.available_height() - status).show(ui, |ui| {
-                    let height = ui.available_height();
+                    let height = if quote.is_some() { INLINE_TEXT_HEIGHT } else { ui.available_height() };
                     rich_edit::edit(ui, t, &mut c.editor, &mut c.body, &tr("compose-body"), "", height);
+                    if let (Some(q), Some(view)) = (&c.quote, &quote) {
+                        load_images |= quote_block(ui, t, q, view, &original, remote.as_ref());
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.set_height(status);
@@ -821,7 +953,22 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
                 });
             });
         });
-    });
+    };
+    match place {
+        Some(ui) => {
+            egui::ScrollArea::vertical().id_salt("compose-inline").auto_shrink(false).show(ui, |ui| form(ui));
+        }
+        None => {
+            helder::item_window(ctx, t, "compose-window", &title, vec2(900.0, 700.0), &mut open, form);
+        }
+    }
+    if load_images && let Some(view) = &quote {
+        app.remote.allow(ctx, &original, &view.0);
+    }
+    let Some(c) = app.compose.as_mut() else { return };
+    if pop_out {
+        c.inline = false;
+    }
     if discard {
         let stored = c.stored.clone();
         app.compose = None;
@@ -928,6 +1075,59 @@ pub fn show(app: &mut MailApp, ctx: &egui::Context, t: &Tokens) {
             }
         }
     }
+}
+
+/// How tall the text field is at least above an original, in points; it grows with the text.
+const INLINE_TEXT_HEIGHT: f32 = 140.0;
+
+/// The button that moves an answer from the reading pane into a window of its own.
+pub fn pop_out_label() -> String {
+    tr("compose-pop-out")
+}
+
+/// The original under the text: a thin line, the header block with its labels in bold, and the
+/// message as the reading pane showed it, pictures on the internet blocked until asked for.
+/// Whether the person asked to load them.
+fn quote_block(
+    ui: &mut Ui,
+    t: &Tokens,
+    q: &Quote,
+    view: &(merel_html::Document, Vec<merel_mime::InlineImage>),
+    key: &str,
+    remote: Option<&crate::remote::Loads>,
+) -> bool {
+    let mut load = false;
+    ui.add_space(14.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, t.card_border));
+    ui.add_space(12.0);
+    let r = ui
+        .vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for (label, value) in &q.header {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new(format!("{label}:")).strong().size(14.0).color(t.text));
+                    ui.label(RichText::new(value).size(14.0).color(t.text));
+                });
+            }
+        })
+        .response;
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, tr("quote-label")));
+    ui.add_space(12.0);
+    let (doc, images) = view;
+    if doc.remote_images > 0 && remote.is_none() {
+        egui::Frame::NONE.fill(t.checked).corner_radius(egui::CornerRadius::same(4)).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr("images-blocked")).size(12.0).color(t.text));
+                load = ui.small_button(tr("images-load")).on_hover_text(tr("images-load-hint")).clicked();
+            });
+        });
+        ui.add_space(8.0);
+    }
+    crate::html::show(ui, t, doc, images, key, remote, true, None);
+    load
 }
 
 /// Seconds after the last change that the window keeps the message as a draft.
@@ -1129,17 +1329,43 @@ mod tests {
     }
 
     #[test]
-    fn reply_all_leaves_me_out_and_quotes_the_text() {
+    fn reply_all_leaves_me_out_and_puts_the_original_under_it() {
         let h = header();
         let c = Compose::new(Kind::ReplyAll, Some((&h, "tien uur?", "jij@example.org")));
         assert_eq!(c.to, "Sanne <sanne@example.org>");
         assert_eq!(c.cc, "ravi@example.org");
         assert_eq!(c.subject, "Re: Planning");
-        assert!(c.body.contains("> tien uur?"));
+        assert!(!c.body.contains("tien uur?") && !c.body.contains('>'), "the text is the person's own: {:?}", c.body);
+        let q = c.quote.as_ref().expect("the original goes under it");
+        assert_eq!(q.text, "tien uur?");
+        let labels: Vec<&str> = q.header.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, ["Van", "Datum", "Aan", "Onderwerp"]);
+        assert_eq!(q.header[0].1, "Sanne <sanne@example.org>");
         assert_eq!(c.in_reply_to.as_deref(), Some("<x@example.org>"));
         let d = c.draft().unwrap();
         assert_eq!(d.to[0].email(), "sanne@example.org");
         assert_eq!(d.cc.len(), 1);
+        assert_eq!(d.quote.as_ref(), c.quote.as_ref(), "the original goes out with the answer");
+    }
+
+    #[test]
+    fn the_original_goes_as_html_written_by_merel_with_its_own_pictures() {
+        let h = header();
+        let doc = merel_html::parse("<p onclick=\"x()\">Tien <b>uur</b>?</p><script>x()</script><p><img src=\"cid:foto@x\" alt=\"foto\"></p>");
+        let images = vec![
+            merel_mime::InlineImage { cid: "foto@x".into(), mime: "image/png".into(), bytes: vec![1u8, 2].into() },
+            merel_mime::InlineImage { cid: "other@x".into(), mime: "image/png".into(), bytes: vec![3u8].into() },
+        ];
+        let mut c = Compose::new(Kind::Reply, Some((&h, "Tien uur?", "me@x.nl"))).with_original_html(&doc, &images);
+        let q = c.quote.clone().expect("a quote");
+        let html = q.html.as_deref().expect("as HTML");
+        assert!(html.contains("<b>") || html.contains("font-weight: bold"), "{html}");
+        assert!(!html.contains("onclick") && !html.contains("script"), "{html}");
+        assert_eq!(q.images.iter().map(|i| i.cid.as_str()).collect::<Vec<_>>(), ["foto@x"]);
+        let view = c.quote_view().expect("drawn from the quote");
+        assert_eq!(view.0.inline_image_ids(), ["foto@x"]);
+        let back = Compose::from_stored(&c.as_stored());
+        assert_eq!(back.quote, Some(q), "a draft keeps its original");
     }
 
     #[test]
@@ -1148,8 +1374,8 @@ mod tests {
         let new = Compose::new(Kind::New, None).with_signature("Groet,\nAlain\n");
         assert_eq!(new.body, "\n\n-- \nGroet,\nAlain");
         let reply = Compose::new(Kind::Reply, Some((&h, "tien uur?", "me@x.nl"))).with_signature("Alain");
-        let (sig, quote) = (reply.body.find("-- \nAlain").unwrap(), reply.body.find("> tien uur?").unwrap());
-        assert!(sig < quote, "{}", reply.body);
+        assert_eq!(reply.body, "\n\n-- \nAlain", "the original is under the text, not in it");
+        assert!(reply.quote.is_some());
         assert_eq!(Compose::new(Kind::New, None).with_signature("  \n").body, "");
     }
 
@@ -1458,6 +1684,38 @@ mod tests {
         h.get_by_label("Sluiten").click();
         h.run();
         assert!(h.state().templates.is_none());
+    }
+
+    #[test]
+    fn a_reply_is_written_in_the_reading_pane_and_can_move_into_a_window() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut app = MailApp::new(merel_engine::Engine::sample());
+        app.select_message("m1");
+        let mut h = Harness::builder().with_size(vec2(1280.0, 900.0)).build_ui_state(|ui, app: &mut MailApp| app.ui(ui), app);
+        h.run();
+        h.get_by_label(&crate::header_reply()).click();
+        h.run();
+        let c = h.state().compose.as_ref().expect("an answer");
+        assert!(c.inline, "in the reading pane, as Outlook writes it");
+        assert_eq!(c.reply_of.as_deref(), Some("m1"));
+        h.get_by_label(&tr("quote-label"));
+        h.get_by_label(&send_label());
+        h.get_by_label(&pop_out_label()).click();
+        h.run();
+        assert!(!h.state().compose.as_ref().expect("still open").inline, "now in a window of its own");
+
+        // Back in the pane, written on, and another message chosen: it is put aside as a draft.
+        if let Some(c) = h.state_mut().compose.as_mut() {
+            c.inline = true;
+            c.body = format!("Prima.{}", c.body);
+        }
+        h.run();
+        h.state_mut().select_message("m2");
+        h.run();
+        assert!(h.state().compose.is_none());
+        let draft = h.state().engine.session.drafts.first().cloned().expect("kept as a draft");
+        assert!(draft.body.starts_with("Prima.") && draft.quote.is_some(), "{draft:?}");
     }
 
     #[test]

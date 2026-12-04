@@ -483,7 +483,7 @@ fn span(style: &Style, text: &[char]) -> String {
 
 /// `text` safe inside HTML: the five special characters as entities, a run of spaces kept by
 /// turning every other one (and a leading one) into a no-break space, a tab as four.
-fn escape(text: &[char]) -> String {
+pub(crate) fn escape(text: &[char]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut prev_space = true;
     for c in text {

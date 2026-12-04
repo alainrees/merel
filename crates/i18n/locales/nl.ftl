@@ -381,6 +381,13 @@ later-tonight = Vanavond om 20:00
 later-tomorrow-evening = Morgenavond om 20:00
 later-tomorrow-morning = Morgenochtend om 08:00
 later-monday-morning = Maandagochtend om 08:00
+quote-from = Van
+quote-date = Datum
+quote-to = Aan
+quote-subject = Onderwerp
+quote-label = Oorspronkelijk bericht
+compose-pop-out = In eigen venster
+compose-pop-out-hint = Zet het antwoord in een eigen venster, met meer ruimte
 reply-header = Op { $date } schreef { $name } <{ $email }>:
 forward-header = ---------- Doorgestuurd bericht ----------
     Van: { $name } <{ $email }>
