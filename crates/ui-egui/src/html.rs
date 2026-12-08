@@ -69,6 +69,9 @@ struct Painter<'a> {
     link: Color32,
     dim: Color32,
     panel: Color32,
+    /// The theme's ground when the message is drawn on it rather than on its own white:
+    /// a colour the message sets that would not read on it gives way to `ink` or `link`.
+    ground: Option<Color32>,
     /// How text lines up where the block it is in says so.
     align: Align,
     /// What the sizes the message sets are multiplied by (see [`BROWSER_TEXT`]).
@@ -122,7 +125,11 @@ pub fn show(
     links: bool,
     found: Option<&Marks>,
 ) -> Option<Clicked> {
-    let designed = doc.designed;
+    let laid = laid_out(&doc.blocks);
+    // Only a message that lays itself out gets its own white ground, in a dark theme too. A
+    // mail of text (a reply from a phone, a letter from Outlook) takes the theme's, as
+    // Outlook shows it, even where it names its text colour black.
+    let designed = on_paper(doc);
     let mut p = Painter {
         t,
         images,
@@ -134,8 +141,9 @@ pub fn show(
         link: if designed { PAPER_LINK } else { t.accent_text },
         dim: if designed { PAPER_DIM } else { t.text_dim },
         panel: if designed { PAPER_PANEL } else { t.panel },
+        ground: (!designed).then_some(t.reading),
         align: Align::Left,
-        scale: if laid_out(&doc.blocks) { 1.0 } else { TEXT_SIZE / BROWSER_TEXT },
+        scale: if laid { 1.0 } else { TEXT_SIZE / BROWSER_TEXT },
         faces: {
             let (family, _) = crate::fonts::family(Face::Sans, true, false);
             ui.ctx().fonts(|f| f.definitions().families.contains_key(&family))
@@ -158,6 +166,21 @@ pub fn show(
         ui.label(RichText::new(tr("message-truncated")).color(t.text_dim).size(12.0));
     }
     p.clicked
+}
+
+/// Whether `doc` is drawn on its own white ground: it sets colours and lays itself out.
+fn on_paper(doc: &Document) -> bool {
+    doc.designed && laid_out(&doc.blocks)
+}
+
+/// `color` where it reads at 4.5:1 on `ground` (or there is no theme ground under it),
+/// otherwise `fallback`.
+fn readable(color: Option<Rgb>, ground: Option<Color32>, fallback: Color32) -> Color32 {
+    match (color.map(rgb), ground) {
+        (Some(c), Some(g)) if crate::theme::contrast(c, g) < 4.5 => fallback,
+        (Some(c), _) => c,
+        (None, _) => fallback,
+    }
 }
 
 /// Whether the message lays itself out as a newsletter does: boxes with a background or a
@@ -444,7 +467,7 @@ impl Painter<'_> {
                     }
                     Inline::Link { href, text, style } => {
                         let mut rich = self.rich(text, *style, size);
-                        let mut ink = style.color.map_or(self.link, rgb);
+                        let mut ink = self.readable(style.color, self.link);
                         // A link with a word found in it is marked whole, so it stays one link.
                         if self.found.is_some_and(|f| f.contains_key(text)) {
                             rich = rich.background_color(self.t.found);
@@ -552,7 +575,13 @@ impl Painter<'_> {
     }
 
     fn ink_of(&self, style: Style) -> Color32 {
-        style.color.map_or(self.ink, rgb)
+        self.readable(style.color, self.ink)
+    }
+
+    /// The colour the message sets, or `fallback` where it sets none or where it would not
+    /// read on the theme's ground (black text in a dark theme).
+    fn readable(&self, color: Option<Rgb>, fallback: Color32) -> Color32 {
+        readable(color, self.ground, fallback)
     }
 
     fn rich(&self, text: &str, style: Style, size: f32) -> RichText {
@@ -750,6 +779,23 @@ mod tests {
         // A mail of text already has open lines (`TEXT_LINE`); 1.6 spreads them further.
         assert!(c > 2.0 * a, "a blank line, each line spread: {a} then {c}");
         assert!(d - c > (b - a) * 1.05, "lines further apart with line-height 1.6: {} vs {}", d - c, b - a);
+    }
+
+    #[test]
+    fn a_mail_of_text_takes_the_dark_theme_and_its_black_text_turns_light() {
+        // An iPhone reply over an Outlook mail names its text black (MsoNormal), but it is a
+        // mail of text: it is drawn on the theme's ground, as Outlook does in dark mode.
+        let reply = merel_html::parse(include_str!("../../html/testdata/iphone-reply.html"));
+        assert!(reply.designed && !on_paper(&reply));
+        let dark = Tokens::dark();
+        let black = Some(merel_html::Rgb(0, 0, 0));
+        assert_eq!(readable(black, Some(dark.reading), dark.text), dark.text);
+        let red = Some(merel_html::Rgb(0xff, 0x6b, 0x6b));
+        assert_eq!(readable(red, Some(dark.reading), dark.text), Color32::from_rgb(0xff, 0x6b, 0x6b), "a colour that reads stays");
+        assert_eq!(readable(black, None, PAPER_INK), Color32::BLACK, "on its own white, black stays black");
+        // A newsletter keeps its own white ground.
+        let news = merel_html::parse(r#"<table width="600" style="background:#ffffff"><tr><td style="color:#333">Nieuws</td></tr></table>"#);
+        assert!(on_paper(&news));
     }
 
     #[test]
