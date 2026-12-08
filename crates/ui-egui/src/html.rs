@@ -33,6 +33,15 @@ const PAPER_INK: Color32 = Color32::from_rgb(0x1b, 0x1b, 0x1b);
 const PAPER_LINK: Color32 = Color32::from_rgb(0x05, 0x63, 0xc1);
 const PAPER_PANEL: Color32 = Color32::from_rgb(0xf0, 0xf0, 0xf0);
 const PAPER_DIM: Color32 = Color32::from_rgb(0x5f, 0x5f, 0x5f);
+/// How far a quoted message sits in, as Outlook indents it.
+const QUOTE_INDENT: f32 = 12.0;
+/// The text size a browser gives text the message sets no size for, in pixels. A message that
+/// does not design its own look is drawn so that this size is the reading pane's own
+/// ([`TEXT_SIZE`]) and every size it sets keeps its proportion to it, as Outlook does: an
+/// Outlook reply in 12 pt under an iPhone answer in no set size reads as one size.
+const BROWSER_TEXT: f32 = 16.0;
+/// How far apart the lines of a mail of text are, as a factor of the text size.
+const TEXT_LINE: f32 = 1.45;
 /// Narrowest a column without a width of its own gets.
 const MIN_COLUMN: f32 = 40.0;
 
@@ -60,8 +69,13 @@ struct Painter<'a> {
     link: Color32,
     dim: Color32,
     panel: Color32,
+    /// The theme's ground when the message is drawn on it rather than on its own white:
+    /// a colour the message sets that would not read on it gives way to `ink` or `link`.
+    ground: Option<Color32>,
     /// How text lines up where the block it is in says so.
     align: Align,
+    /// What the sizes the message sets are multiplied by (see [`BROWSER_TEXT`]).
+    scale: f32,
     /// Whether the app's bold and italic fonts are loaded yet.
     faces: bool,
     /// Rows of columns drawn so far, to name where each remembers its cell heights.
@@ -111,7 +125,11 @@ pub fn show(
     links: bool,
     found: Option<&Marks>,
 ) -> Option<Clicked> {
-    let designed = doc.designed;
+    let laid = laid_out(&doc.blocks);
+    // Only a message that lays itself out gets its own white ground, in a dark theme too. A
+    // mail of text (a reply from a phone, a letter from Outlook) takes the theme's, as
+    // Outlook shows it, even where it names its text colour black.
+    let designed = on_paper(doc);
     let mut p = Painter {
         t,
         images,
@@ -123,7 +141,9 @@ pub fn show(
         link: if designed { PAPER_LINK } else { t.accent_text },
         dim: if designed { PAPER_DIM } else { t.text_dim },
         panel: if designed { PAPER_PANEL } else { t.panel },
+        ground: (!designed).then_some(t.reading),
         align: Align::Left,
+        scale: if laid { 1.0 } else { TEXT_SIZE / BROWSER_TEXT },
         faces: {
             let (family, _) = crate::fonts::family(Face::Sans, true, false);
             ui.ctx().fonts(|f| f.definitions().families.contains_key(&family))
@@ -146,6 +166,34 @@ pub fn show(
         ui.label(RichText::new(tr("message-truncated")).color(t.text_dim).size(12.0));
     }
     p.clicked
+}
+
+/// Whether `doc` is drawn on its own white ground: it sets colours and lays itself out.
+fn on_paper(doc: &Document) -> bool {
+    doc.designed && laid_out(&doc.blocks)
+}
+
+/// `color` where it reads at 4.5:1 on `ground` (or there is no theme ground under it),
+/// otherwise `fallback`.
+fn readable(color: Option<Rgb>, ground: Option<Color32>, fallback: Color32) -> Color32 {
+    match (color.map(rgb), ground) {
+        (Some(c), Some(g)) if crate::theme::contrast(c, g) < 4.5 => fallback,
+        (Some(c), _) => c,
+        (None, _) => fallback,
+    }
+}
+
+/// Whether the message lays itself out as a newsletter does: boxes with a background or a
+/// width of their own, or columns side by side. Its sizes are then taken as they are.
+fn laid_out(blocks: &[Block]) -> bool {
+    blocks.iter().any(|b| match b {
+        Block::Columns(_) => true,
+        Block::Section { look, blocks } => look.background.is_some() || look.width.is_some() || laid_out(blocks),
+        Block::Quote(inner) => laid_out(inner),
+        Block::List { items, .. } => items.iter().any(|i| laid_out(i)),
+        Block::Table(rows) => rows.iter().flatten().any(|c| c.look.background.is_some() || laid_out(&c.blocks)),
+        _ => false,
+    })
 }
 
 impl Painter<'_> {
@@ -175,14 +223,13 @@ impl Painter<'_> {
                     self.inlines(ui, inlines, size);
                     gap(ui, 6.0);
                 }
+                // A quoted message, as Outlook draws it: a little further in, without a bar.
                 Block::Quote(inner) => {
                     ui.horizontal_top(|ui| {
-                        let (bar, _) = ui.allocate_exact_size(vec2(3.0, 0.0), Sense::hover());
-                        let height = ui.vertical(|ui| self.blocks(ui, inner)).response.rect.height();
-                        let rect = egui::Rect::from_min_size(bar.min, vec2(3.0, height));
-                        ui.painter().rect_filled(rect, 1.0, self.t.border);
+                        ui.add_space(QUOTE_INDENT);
+                        ui.vertical(|ui| self.blocks(ui, inner));
                     });
-                    gap(ui, 4.0);
+                    gap(ui, 8.0);
                 }
                 Block::List { ordered, items } => {
                     for (i, item) in items.iter().enumerate() {
@@ -207,7 +254,14 @@ impl Painter<'_> {
                     gap(ui, 6.0);
                 }
                 Block::Columns(cells) => self.columns(ui, cells),
-                Block::Section { look, blocks } => self.section(ui, look, blocks),
+                Block::Section { look, blocks } => {
+                    self.section(ui, look, blocks);
+                    // A mail that is text, not a layout, keeps room after a box as after a
+                    // paragraph (Outlook's line above the header of an earlier message).
+                    if self.scale < 1.0 {
+                        gap(ui, 8.0);
+                    }
+                }
                 Block::Code(code) => {
                     egui::Frame::NONE.fill(self.panel).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(8)).show(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(code).monospace().size(13.0).color(self.ink)).wrap());
@@ -413,7 +467,7 @@ impl Painter<'_> {
                     }
                     Inline::Link { href, text, style } => {
                         let mut rich = self.rich(text, *style, size);
-                        let mut ink = style.color.map_or(self.link, rgb);
+                        let mut ink = self.readable(style.color, self.link);
                         // A link with a word found in it is marked whole, so it stays one link.
                         if self.found.is_some_and(|f| f.contains_key(text)) {
                             rich = rich.background_color(self.t.found);
@@ -521,11 +575,18 @@ impl Painter<'_> {
     }
 
     fn ink_of(&self, style: Style) -> Color32 {
-        style.color.map_or(self.ink, rgb)
+        self.readable(style.color, self.ink)
+    }
+
+    /// The colour the message sets, or `fallback` where it sets none or where it would not
+    /// read on the theme's ground (black text in a dark theme).
+    fn readable(&self, color: Option<Rgb>, fallback: Color32) -> Color32 {
+        readable(color, self.ground, fallback)
     }
 
     fn rich(&self, text: &str, style: Style, size: f32) -> RichText {
-        let mut r = RichText::new(text).size(style.size.map_or(size, f32::from));
+        let size = style.size.map_or(size, |s| f32::from(s) * self.scale);
+        let mut r = RichText::new(text).size(size);
         if (style.bold || style.italic) && !style.code && self.faces {
             let (family, slant) = crate::fonts::family(Face::Sans, style.bold, style.italic);
             r = r.family(family);
@@ -540,8 +601,11 @@ impl Painter<'_> {
                 r = r.italics();
             }
         }
-        if let Some(line) = style.line {
-            r = r.line_height(Some(f32::from(line)));
+        match style.line {
+            Some(line) => r = r.line_height(Some(f32::from(line) * self.scale)),
+            // A mail of text gets Outlook's even, open lines where it sets none.
+            None if self.scale < 1.0 => r = r.line_height(Some((size * TEXT_LINE).round())),
+            None => {}
         }
         if style.code {
             r = r.monospace().background_color(self.panel);
@@ -555,7 +619,7 @@ impl Painter<'_> {
     fn put(&self, ui: &mut Ui, rich: RichText, ink: Color32, style: Style, underline: bool, sense: Sense) -> egui::Response {
         let (under, strike) = (underline || style.underline, style.strike);
         let rich = rich.color(ink);
-        if style.line.is_none() || !(under || strike) {
+        if (style.line.is_none() && self.scale >= 1.0) || !(under || strike) {
             let rich = if under { rich.underline() } else { rich };
             let rich = if strike { rich.strikethrough() } else { rich };
             return ui.add(egui::Label::new(rich).sense(sense).wrap());
@@ -575,7 +639,9 @@ impl Painter<'_> {
                     painter.hline(rect.x_range(), baseline - first.font_ascent * 0.3, stroke);
                 }
             }
+            let text = galley.text().to_string();
             painter.galley(pos, galley, ink);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
         }
         response
     }
@@ -710,8 +776,26 @@ mod tests {
         };
         let (a, b) = (top(tight.clone(), "Wat nu?"), top(tight, "Lijn"));
         let (c, d) = (top(loose.clone(), "Wat nu?"), top(loose, "Lijn"));
-        assert!(c > 2.5 * a, "a blank line, each line spread: {a} then {c}");
-        assert!(d - c > (b - a) * 1.4, "lines further apart with line-height 1.6: {} vs {}", d - c, b - a);
+        // A mail of text already has open lines (`TEXT_LINE`); 1.6 spreads them further.
+        assert!(c > 2.0 * a, "a blank line, each line spread: {a} then {c}");
+        assert!(d - c > (b - a) * 1.05, "lines further apart with line-height 1.6: {} vs {}", d - c, b - a);
+    }
+
+    #[test]
+    fn a_mail_of_text_takes_the_dark_theme_and_its_black_text_turns_light() {
+        // An iPhone reply over an Outlook mail names its text black (MsoNormal), but it is a
+        // mail of text: it is drawn on the theme's ground, as Outlook does in dark mode.
+        let reply = merel_html::parse(include_str!("../../html/testdata/iphone-reply.html"));
+        assert!(reply.designed && !on_paper(&reply));
+        let dark = Tokens::dark();
+        let black = Some(merel_html::Rgb(0, 0, 0));
+        assert_eq!(readable(black, Some(dark.reading), dark.text), dark.text);
+        let red = Some(merel_html::Rgb(0xff, 0x6b, 0x6b));
+        assert_eq!(readable(red, Some(dark.reading), dark.text), Color32::from_rgb(0xff, 0x6b, 0x6b), "a colour that reads stays");
+        assert_eq!(readable(black, None, PAPER_INK), Color32::BLACK, "on its own white, black stays black");
+        // A newsletter keeps its own white ground.
+        let news = merel_html::parse(r#"<table width="600" style="background:#ffffff"><tr><td style="color:#333">Nieuws</td></tr></table>"#);
+        assert!(on_paper(&news));
     }
 
     #[test]
