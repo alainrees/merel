@@ -309,8 +309,49 @@ impl Blocks {
                 }
             }
             self.space = false;
-            self.push_text(word.to_string(), style, href);
+            match href {
+                // An address or a web link written out in the text becomes a link, as Outlook
+                // makes it one; within a link the text stays as it is.
+                None => self.linked_word(word, style),
+                Some(_) => self.push_text(word.to_string(), style, href),
+            }
         }
+    }
+
+    /// `word` with an e-mail address or `http(s)` link in it made a link; punctuation around
+    /// it (`<`, `>`, brackets, a full stop after it) stays text.
+    fn linked_word(&mut self, word: &str, style: Style) {
+        let core = word.trim_start_matches(['<', '(', '[', '"', '\'']).trim_end_matches(['>', ')', ']', '"', '\'', '.', ',', ';', ':', '!', '?']);
+        let target = if is_address(core) {
+            Some(format!("mailto:{core}"))
+        } else if (core.starts_with("https://") || core.starts_with("http://")) && core.len() > 8 {
+            link_target(core)
+        } else {
+            None
+        };
+        let Some(target) = target else {
+            self.push_text(word.to_string(), style, None);
+            return;
+        };
+        let start = word.find(core).unwrap_or(0);
+        let (before, after) = (&word[..start], &word[start + core.len()..]);
+        if !before.is_empty() {
+            self.push_text(before.to_string(), style, None);
+        }
+        let link_style = Style { color: None, underline: false, plain_link: false, ..style };
+        self.cur.push(Inline::Link { href: target, text: core.to_string(), style: link_style });
+        if !after.is_empty() {
+            self.push_text(after.to_string(), style, None);
+        }
+    }
+
+    /// Ends the line of text being written, as the end of a `<div>` does: what follows starts
+    /// on a new line, without the room a paragraph leaves.
+    fn end_line(&mut self) {
+        if !self.cur.is_empty() && !matches!(self.cur.last(), Some(Inline::Break)) {
+            self.cur.push(Inline::Break);
+        }
+        self.space = false;
     }
 
     /// Text exactly as given (inside `<pre>`), split at line breaks.
@@ -875,6 +916,14 @@ impl Builder<'_> {
                     out.inline(Inline::Image(image));
                 }
             }
+            // A `<div>`, or a paragraph the message gave no room around (Outlook's `MsoNormal`),
+            // is a line of its own and no more: lines follow each other as in a browser, and an
+            // empty one (`<div><br></div>`) is a blank line.
+            _ if name == "div" || (name == "p" && no_margin(css)) => {
+                out.end_line();
+                self.children(id, out, style, href, depth);
+                out.end_line();
+            }
             _ => {
                 let block = BLOCKS.contains(&name);
                 if block {
@@ -1084,6 +1133,39 @@ impl Builder<'_> {
 }
 
 /// The characters HTML collapses: ASCII whitespace, so a non-breaking space stays.
+/// Whether the declarations take away a paragraph's room above and below.
+fn no_margin(css: &Declarations) -> bool {
+    let zero = |v: &str| {
+        v.split_whitespace().all(|p| p.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%').parse::<f32>().is_ok_and(|n| n == 0.0))
+    };
+    match css.get("margin") {
+        Some(m) => {
+            let parts: Vec<&str> = m.split_whitespace().collect();
+            // Top and bottom: the first value, and the third when there are three or four.
+            let (top, bottom) = match parts.as_slice() {
+                [a] | [a, _] => (*a, *a),
+                [a, _, c] | [a, _, c, _] => (*a, *c),
+                _ => return false,
+            };
+            zero(top) && zero(bottom) && css.get("margin-top").is_none_or(zero) && css.get("margin-bottom").is_none_or(zero)
+        }
+        None => css.get("margin-top").is_some_and(zero) && css.get("margin-bottom").is_some_and(zero),
+    }
+}
+
+/// Whether `s` is an e-mail address as mail text writes one: something@domain.tld.
+fn is_address(s: &str) -> bool {
+    let Some((local, domain)) = s.split_once('@') else { return false };
+    !local.is_empty()
+        && local.len() <= 64
+        && domain.len() <= 255
+        && local.chars().all(|c| c.is_alphanumeric() || "._%+-".contains(c))
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && domain.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-')
+}
+
 fn is_html_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')
 }
@@ -1444,5 +1526,45 @@ mod tests {
             }))
         });
         assert_eq!(lines, [Some(20)]);
+    }
+
+    #[test]
+    fn an_iphone_reply_reads_as_outlook_shows_it() {
+        let d = parse(include_str!("../testdata/iphone-reply.html"));
+        // The iPhone's lines are one paragraph with line breaks, not paragraphs with room between.
+        let Block::Paragraph(first) = &d.blocks[0] else { panic!("{:?}", d.blocks[0]) };
+        let texts: Vec<&str> = first.iter().filter_map(|i| if let Inline::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
+        assert_eq!(texts, ["Zooitje daar man.....", "Maar helaas.", "Verstuurd vanaf mijn iPhone"]);
+        assert!(first.windows(2).any(|w| matches!(w, [Inline::Break, Inline::Break])), "the empty div is a blank line");
+        // The addresses are links, as Outlook makes them.
+        let links = d.links();
+        assert!(links.contains(&("alain@cyberinc.nl".to_string(), "mailto:alain@cyberinc.nl".to_string())), "{links:?}");
+        assert!(links.iter().any(|(_, h)| h == "mailto:Raymond@newchannel.nl"), "{links:?}");
+        // Outlook's MsoNormal paragraphs (no margin) are lines of one block.
+        let mut quoted = Vec::new();
+        for b in &d.blocks {
+            if let Block::Quote(inner) = b {
+                quoted.extend(inner.iter().cloned());
+            }
+        }
+        let lines = quoted
+            .iter()
+            .filter(|b| matches!(b, Block::Paragraph(p) if p.iter().any(|i| matches!(i, Inline::Text { text, .. } if text.contains("Addoeh")))))
+            .count();
+        assert_eq!(lines, 1);
+    }
+
+    #[test]
+    fn addresses_and_web_links_in_text_become_links_and_punctuation_stays_text() {
+        let d = parse("<p>Mail (jan@example.nl), zie https://example.nl/a. Of a@b niet.</p>");
+        assert_eq!(
+            d.links(),
+            [
+                ("jan@example.nl".to_string(), "mailto:jan@example.nl".to_string()),
+                ("https://example.nl/a".to_string(), "https://example.nl/a".to_string())
+            ]
+        );
+        let d = parse("<p><a href=\"https://x.nl\">jan@example.nl</a></p>");
+        assert_eq!(d.links(), [("jan@example.nl".to_string(), "https://x.nl".to_string())], "a link's own text is left alone");
     }
 }
